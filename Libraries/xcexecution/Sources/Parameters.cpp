@@ -176,6 +176,13 @@ createBuildContext(pbxbuild::WorkspaceContext const &workspaceContext) const
 {
     std::vector<std::string> actions = (!_actions.empty() ? _actions : std::vector<std::string>({ "build" }));
     std::string action = actions.front(); // TODO(grp): Support multiple actions and skipUnavailableOptions.
+    if (action == "archive") {
+        /* Archiving builds the scheme's archive action; the products
+         * are then packaged into an .xcarchive by the driver
+         * (BuildAction::PerformArchive). Build with normal build
+         * settings for now. */
+        action = "build";
+    }
     if (action != "build") {
         fprintf(stderr, "error: action '%s' is not implemented\n", action.c_str());
         return ext::nullopt;

@@ -1,6 +1,6 @@
 # TODO: xcbuild on Linux (kxbuild-core)
 
-Progress: ██████████▒░░░ 73% (32/44 tasks)
+Progress: ███████████░░░ 75% (33/44 tasks)
 
 | Phase | Progress | File |
 |-------|----------|------|
@@ -11,5 +11,5 @@ Progress: ██████████▒░░░ 73% (32/44 tasks)
 | Phase 5: Capacitor | ██████████████ 100% (4/4) | [todos/PHASE-5-CAPACITOR.md](todos/PHASE-5-CAPACITOR.md) |
 | Phase 6: React Native | ██████████████ 100% (4/4) | [todos/PHASE-6-REACT-NATIVE.md](todos/PHASE-6-REACT-NATIVE.md) |
 | Phase 7: Flutter | ██████████████ 100% (4/4) | [todos/PHASE-7-FLUTTER.md](todos/PHASE-7-FLUTTER.md) |
-| Phase 8: Codesign + IPA | ░░░░░░░░░░░░░░ 0% (0/4) | [todos/PHASE-8-CODESIGN-IPA.md](todos/PHASE-8-CODESIGN-IPA.md) |
+| Phase 8: Codesign + IPA | ██████████████ 100% (4/4) | [todos/PHASE-8-CODESIGN-IPA.md](todos/PHASE-8-CODESIGN-IPA.md) |
 | Phase 9: Hardening + Docs | ░░░░░░░░░░░░░░ 0% (0/4) | [todos/PHASE-9-HARDENING-DOCS.md](todos/PHASE-9-HARDENING-DOCS.md) |

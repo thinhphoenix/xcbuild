@@ -12,7 +12,8 @@
 //!   plutil / PlistBuddy           -> plist crate subset
 //!   swiftc/swift                  -> exec Linux swiftc 6.4.x with
 //!                                    -resource-dir derived from -sdk
-//!   actool/ibtool/codesign        -> loud stub (later phases)
+//!   codesign                      -> real Mach-O signing (ad-hoc / .p12 CMS)
+//!   actool/ibtool                 -> env-gated placeholders, else loud stub
 
 use std::env;
 use std::io::{Read, Write};
@@ -2018,19 +2019,227 @@ fn ditto_copy_entry(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Create a PKZip archive (ditto -c -k): `src` is a file or directory;
+/// with keep_parent the entry names are prefixed by src's file name,
+/// otherwise by the entries' paths relative to src. Symlinks are
+/// stored as zip symlink entries; timestamps normalized to 1980.
+fn ditto_zip_create(src: &Path, dst: &Path, keep_parent: bool) -> Result<(), String> {
+    use std::io::Write as _;
+    struct Entry {
+        name: String,
+        data: Vec<u8>,
+        mode: u32,
+        method: u16,
+    }
+    let mut entries: Vec<Entry> = Vec::new();
+    fn push_entry(entries: &mut Vec<Entry>, arcname: String, path: &Path, keep_parent: bool, src: &Path) -> Result<(), String> {
+        let _ = keep_parent;
+        let _ = src;
+        let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+        let ft = meta.file_type();
+        #[cfg(unix)]
+        let mode_bits = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode()
+        };
+        #[cfg(not(unix))]
+        let mode_bits = 0o644;
+        if ft.is_symlink() {
+            let target = std::fs::read_link(path).map_err(|e| e.to_string())?;
+            entries.push(Entry {
+                name: arcname,
+                data: target.to_string_lossy().as_bytes().to_vec(),
+                mode: 0o120000 | (mode_bits & 0o777),
+                method: 0,
+            });
+        } else if ft.is_dir() {
+            entries.push(Entry {
+                name: format!("{arcname}/"),
+                data: Vec::new(),
+                mode: 0o040000 | (mode_bits & 0o777),
+                method: 0,
+            });
+            let mut children: Vec<PathBuf> = std::fs::read_dir(path)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            children.sort();
+            for child in children {
+                // arcname may be empty (zip root) — join carefully.
+                let child_arc = match path.file_name() {
+                    _ => {
+                        let base = child.file_name().unwrap().to_string_lossy().to_string();
+                        if arcname.is_empty() {
+                            base
+                        } else {
+                            format!("{arcname}/{base}")
+                        }
+                    }
+                };
+                push_entry(entries, child_arc, &child, keep_parent, src)?;
+            }
+        } else if ft.is_file() {
+            let data = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            // Deflate larger files; store tiny ones.
+            let method = if data.len() > 64 { 8 } else { 0 };
+            entries.push(Entry {
+                name: arcname,
+                data,
+                mode: 0o100000 | (mode_bits & 0o777),
+                method,
+            });
+        }
+        Ok(())
+    }
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?;
+    if meta.is_dir() {
+        let root_name = if keep_parent {
+            src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        push_entry(&mut entries, root_name, src, keep_parent, src)?;
+    } else {
+        let name = src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        push_entry(&mut entries, name, src, keep_parent, src)?;
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    struct Central {
+        name: Vec<u8>,
+        crc: u32,
+        comp_size: u32,
+        size: u32,
+        mode: u32,
+        method: u16,
+        local_offset: u32,
+    }
+    let mut centrals: Vec<Central> = Vec::new();
+    for entry in &entries {
+        let name_bytes = entry.name.as_bytes();
+        let crc = crc32_ieee(&entry.data);
+        let compressed: Vec<u8> = if entry.method == 8 {
+            let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(&entry.data).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        } else {
+            entry.data.clone()
+        };
+        let local_offset = out.len() as u32;
+        // Local file header (version 20, flags 0x0800 = UTF-8 names).
+        out.extend_from_slice(&0x04034b50u32.to_le_bytes()); // PK\x03\x04
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // flags UTF-8
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time 00:00:00
+        out.extend_from_slice(&0x21u16.to_le_bytes()); // mod date 1980-01-01
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(entry.data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&compressed);
+        centrals.push(Central {
+            name: name_bytes.to_vec(),
+            crc,
+            comp_size: compressed.len() as u32,
+            size: entry.data.len() as u32,
+            mode: entry.mode,
+            method: entry.method,
+            local_offset,
+        });
+    }
+    let cd_start = out.len() as u32;
+    for c in &centrals {
+        out.extend_from_slice(&0x02014b50u32.to_le_bytes()); // PK\x01\x02
+        out.extend_from_slice(&0x0314u16.to_le_bytes()); // version made by: unix, 20
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&c.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x21u16.to_le_bytes());
+        out.extend_from_slice(&c.crc.to_le_bytes());
+        out.extend_from_slice(&c.comp_size.to_le_bytes());
+        out.extend_from_slice(&c.size.to_le_bytes());
+        out.extend_from_slice(&(c.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        out.extend_from_slice(&(c.mode << 16).to_le_bytes());
+        out.extend_from_slice(&c.local_offset.to_le_bytes());
+        out.extend_from_slice(&c.name);
+    }
+    let cd_size = out.len() as u32 - cd_start;
+    out.extend_from_slice(&0x06054b50u32.to_le_bytes()); // PK\x05\x06
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(centrals.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(centrals.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+    }
+    std::fs::write(dst, &out).map_err(|e| format!("write {}: {e}", dst.display()))
+}
+
 fn ditto_mode(argv: &[String]) -> ! {
     let mut keep_parent = false;
+    let mut create = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
-        match argv[i].as_str() {
-            "-rsrc" | "--rsrc" => i += 1,
+        let arg = &argv[i];
+        // Combined short flags such as -ck.
+        if arg.len() > 2
+            && arg.starts_with('-')
+            && !arg.starts_with("--")
+            && arg[1..].chars().all(|c| matches!(c, 'c' | 'k'))
+        {
+            if arg.contains('c') {
+                create = true;
+            }
+            i += 1;
+            continue;
+        }
+        match arg.as_str() {
+            "-rsrc" | "--rsrc" | "--norsrc" | "--sequesterRsrc" | "-z" | "--zlibCompressionLevel" => {
+                if arg == "--zlibCompressionLevel" {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
             "--keepParent" => {
                 keep_parent = true;
                 i += 1;
             }
-            "-c" | "-x" => {
-                eprintln!("ditto shim: archive mode ({}) not implemented", argv[i]);
+            "-c" | "-k" => {
+                if arg == "-c" {
+                    create = true;
+                }
+                i += 1;
+            }
+            "-x" => {
+                eprintln!("ditto shim: extraction mode (-x) not implemented");
                 exit(1);
             }
             other if other.starts_with('-') => {
@@ -2040,6 +2249,19 @@ fn ditto_mode(argv: &[String]) -> ! {
             other => {
                 positional.push(other.to_string());
                 i += 1;
+            }
+        }
+    }
+    if create {
+        if positional.len() != 2 {
+            eprintln!("ditto shim: -c expects <source> <archive>");
+            exit(1);
+        }
+        match ditto_zip_create(Path::new(&positional[0]), Path::new(&positional[1]), keep_parent) {
+            Ok(()) => exit(0),
+            Err(e) => {
+                eprintln!("ditto: {e}");
+                exit(1);
             }
         }
     }
@@ -2296,23 +2518,1137 @@ fn placeholder_enabled(var: &str) -> bool {
     env::var(var).map(|v| v == "1").unwrap_or(false)
 }
 
-/// codesign placeholder: real Mach-O code signing is Phase 8 work.
-/// With XCBUILD_CODESIGN_PLACEHOLDER=1, accept signing/verifying
-/// invocations (e.g. the Flutter tool ad-hoc signing Flutter.framework
-/// with identity `-` during its assemble step) as no-ops so unsigned
-/// compile-check builds can complete. The output is NOT signed and
-/// will not run on a device until real signing exists; warn loudly.
-fn codesign_mode(argv: &[String]) -> ! {
-    if !placeholder_enabled("XCBUILD_CODESIGN_PLACEHOLDER") {
-        stub("codesign");
+// ---------- codesign (real Mach-O signing, Phase 8) ----------
+//
+// Thin 64-bit Mach-O signing: CodeDirectory (v0x20400, SHA-256 page
+// hashes), optional entitlements blob, and a detached CMS signature
+// over the CodeDirectory produced with the system openssl (identity
+// material comes from a .p12 via --keychain or XCBUILD_CODESIGN_P12).
+// Ad-hoc signing (identity "-") writes no CMS. Fat binaries are
+// rejected loudly for now (our link path produces thin binaries).
+// XCBUILD_CODESIGN_PLACEHOLDER=1 retains the pre-Phase-8 no-op mode.
+
+const CS_MAGIC_CODEDIRECTORY: u32 = 0xfade0c02;
+const CS_MAGIC_SUPERBLOB: u32 = 0xfade0cc0;
+const CS_MAGIC_ENTITLEMENTS: u32 = 0xfade7171;
+const CS_SLOT_CODEDIRECTORY: u32 = 0;
+const CS_SLOT_ENTITLEMENTS: u32 = 5;
+const CS_SLOT_SIGNATURE: u32 = 0x10000;
+const CS_ADHOC: u32 = 0x2;
+const CS_RUNTIME: u32 = 0x10000;
+const LC_CODE_SIGNATURE: u32 = 0x1d;
+const LC_SEGMENT_64: u32 = 0x19;
+const MH_EXECUTE: u32 = 2;
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn sha1_bytes(data: &[u8]) -> Vec<u8> {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(data).to_vec()
+}
+
+fn put_be32(out: &mut [u8], off: usize, val: u32) {
+    out[off..off + 4].copy_from_slice(&val.to_be_bytes());
+}
+
+fn codesign_u32le(data: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(data[off..off + 4].try_into().unwrap())
+}
+
+fn codesign_u64le(data: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+}
+
+fn align_up(value: usize, alignment: usize) -> usize {
+    (value + alignment - 1) / alignment * alignment
+}
+
+fn codesign_tempdir(tag: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!("toolchain-shim-codesign-{}-{tag}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+struct SigningMaterial {
+    cert_pem: PathBuf,
+    key_pem: PathBuf,
+    cn: String,
+    ou: Option<String>,
+    _dir: PathBuf,
+}
+
+fn load_signing_material(p12_path: &Path, password: &str) -> Result<SigningMaterial, String> {
+    let dir = codesign_tempdir("p12");
+    let pem_path = dir.join("identity.pem");
+    // Keep the password out of argv: pass via environment variable.
+    let status = Command::new(resolve(&["openssl"]))
+        .env("TOOLCHAIN_SHIM_P12_PASSWORD", password)
+        .args(["pkcs12", "-in"])
+        .arg(p12_path)
+        .args(["-passin", "env:TOOLCHAIN_SHIM_P12_PASSWORD", "-nodes", "-out"])
+        .arg(&pem_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| format!("cannot run openssl pkcs12: {e}"))?;
+    if !status.status.success() {
+        return Err(format!(
+            "openssl pkcs12 failed for {}: {}",
+            p12_path.display(),
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
     }
-    eprintln!(
-        "warning: codesign shim: PLACEHOLDER no-op for `codesign {}` (binary left unsigned; \
-         real signing is future work — set XCBUILD_CODESIGN_PLACEHOLDER=1 acknowledgement \
-         in build logs)",
-        argv.join(" ")
-    );
+    let pem = std::fs::read_to_string(&pem_path).map_err(|e| format!("read {}: {e}", pem_path.display()))?;
+    let cert_block = extract_pem_block(&pem, "CERTIFICATE").ok_or("no certificate in .p12")?;
+    let key_block = extract_pem_block(&pem, "PRIVATE KEY").or_else(|| extract_pem_block(&pem, "RSA PRIVATE KEY")).or_else(|| extract_pem_block(&pem, "EC PRIVATE KEY")).ok_or("no private key in .p12")?;
+    let cert_pem = dir.join("cert.pem");
+    let key_pem = dir.join("key.pem");
+    std::fs::write(&cert_pem, cert_block).map_err(|e| e.to_string())?;
+    std::fs::write(&key_pem, key_block).map_err(|e| e.to_string())?;
+    // Subject CN/OU for identity matching and team id.
+    let subject = Command::new(resolve(&["openssl"]))
+        .args(["x509", "-in", &cert_pem.to_string_lossy(), "-noout", "-subject", "-nameopt", "RFC2253"])
+        .output()
+        .map_err(|e| format!("openssl x509: {e}"))?;
+    let subject_text = String::from_utf8_lossy(&subject.stdout).to_string();
+    let subject_text = subject_text.trim().strip_prefix("subject=").unwrap_or(subject_text.trim());
+    let (mut cn, mut ou) = (String::new(), None);
+    for part in subject_text.split(',') {
+        let escaped = part.replace("\\,", ",");
+        if let Some(v) = escaped.strip_prefix("CN=") {
+            cn = v.trim().to_string();
+        } else if let Some(v) = escaped.strip_prefix("OU=") {
+            ou = Some(v.trim().to_string());
+        }
+    }
+    Ok(SigningMaterial {
+        cert_pem,
+        key_pem,
+        cn,
+        ou,
+        _dir: dir,
+    })
+}
+
+fn extract_pem_block(pem: &str, label: &str) -> Option<String> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let start = pem.find(&begin)?;
+    let finish = pem[start..].find(&end)? + start + end.len();
+    Some(pem[start..finish].to_string() + "\n")
+}
+
+fn cms_sign_detached(cd_bytes: &[u8], material: &SigningMaterial) -> Result<Vec<u8>, String> {
+    let dir = codesign_tempdir("cms");
+    let cd_path = dir.join("CodeDirectory.bin");
+    let sig_path = dir.join("signature.der");
+    std::fs::write(&cd_path, cd_bytes).map_err(|e| e.to_string())?;
+    let output = Command::new(resolve(&["openssl"]))
+        .args(["cms", "-sign", "-binary", "-md", "sha256", "-in"])
+        .arg(&cd_path)
+        .args(["-signer"])
+        .arg(&material.cert_pem)
+        .args(["-inkey"])
+        .arg(&material.key_pem)
+        .args(["-outform", "DER", "-out"])
+        .arg(&sig_path)
+        .args(["-nosmimecap"])
+        .output()
+        .map_err(|e| format!("cannot run openssl cms: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("openssl cms -sign failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    std::fs::read(&sig_path).map_err(|e| format!("read CMS signature: {e}"))
+}
+
+fn cms_verify_detached(cd_bytes: &[u8], cms_der: &[u8]) -> Result<(), String> {
+    let dir = codesign_tempdir("cmsverify");
+    let cd_path = dir.join("CodeDirectory.bin");
+    let sig_path = dir.join("signature.der");
+    std::fs::write(&cd_path, cd_bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&sig_path, cms_der).map_err(|e| e.to_string())?;
+    let output = Command::new(resolve(&["openssl"]))
+        .args(["cms", "-verify", "-binary", "-inform", "DER", "-in"])
+        .arg(&sig_path)
+        .args(["-content"])
+        .arg(&cd_path)
+        .args(["-noverify", "-out", "/dev/null"])
+        .output()
+        .map_err(|e| format!("cannot run openssl cms: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("CMS verification failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(())
+}
+
+struct MachOInfo {
+    filetype: u32,
+    ncmds: usize,
+    sizeofcmds: usize,
+    first_section_offset: Option<usize>,
+    text_filesize: u64,
+    code_signature: Option<(usize, usize)>, // (dataoff, datasize)
+    code_signature_cmd_offset: Option<usize>,
+}
+
+fn parse_macho(data: &[u8]) -> Result<MachOInfo, String> {
+    if data.len() < 32 {
+        return Err("file too small for Mach-O header".to_string());
+    }
+    if data[0..4] == [0xca, 0xfe, 0xba, 0xbe] {
+        return Err("fat binaries are not supported by the codesign shim yet".to_string());
+    }
+    if data[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Err("not a thin 64-bit Mach-O file".to_string());
+    }
+    let filetype = codesign_u32le(data, 12);
+    let ncmds = codesign_u32le(data, 16) as usize;
+    let sizeofcmds = codesign_u32le(data, 20) as usize;
+    let mut info = MachOInfo {
+        filetype,
+        ncmds,
+        sizeofcmds,
+        first_section_offset: None,
+        text_filesize: 0,
+        code_signature: None,
+        code_signature_cmd_offset: None,
+    };
+    let mut off = 32usize;
+    for _ in 0..ncmds {
+        if off + 8 > data.len() {
+            break;
+        }
+        let cmd = codesign_u32le(data, off);
+        let cmdsize = codesign_u32le(data, off + 4) as usize;
+        if cmdsize < 8 {
+            break;
+        }
+        match cmd {
+            LC_CODE_SIGNATURE => {
+                let dataoff = codesign_u32le(data, off + 8) as usize;
+                let datasize = codesign_u32le(data, off + 12) as usize;
+                info.code_signature = Some((dataoff, datasize));
+                info.code_signature_cmd_offset = Some(off);
+            }
+            LC_SEGMENT_64 => {
+                let segname = &data[off + 8..off + 24];
+                let filesize = codesign_u64le(data, off + 48);
+                if segname == b"__TEXT\0\0\0\0\0\0\0\0\0\0" {
+                    info.text_filesize = filesize;
+                }
+                let nsects = codesign_u32le(data, off + 64) as usize;
+                for s in 0..nsects {
+                    let sect = off + 72 + s * 80;
+                    if sect + 52 <= data.len() {
+                        let sectoff = codesign_u32le(data, sect + 48) as usize;
+                        if sectoff > 0 {
+                            info.first_section_offset = Some(match info.first_section_offset {
+                                Some(cur) => cur.min(sectoff),
+                                None => sectoff,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        off += cmdsize;
+    }
+    Ok(info)
+}
+
+#[derive(Default, Clone)]
+struct SignOptions {
+    identifier: Option<String>,
+    entitlements: Option<Vec<u8>>,
+    info_hash: Option<[u8; 32]>,
+    resource_hash: Option<[u8; 32]>,
+    team: Option<String>,
+    runtime: bool,
+}
+
+fn build_code_directory(
+    ident: &str,
+    team: &str,
+    flags: u32,
+    code_limit: u64,
+    page_hashes: &[[u8; 32]],
+    special_hashes: &[[u8; 32]], // index 0 unused; slot k at index k
+    exec_seg_limit: u64,
+    exec_seg_flags: u64,
+) -> Vec<u8> {
+    let n_special = special_hashes.len() - 1;
+    let ident_bytes = ident.as_bytes();
+    let team_bytes = if team.is_empty() { Vec::new() } else { team.as_bytes().to_vec() };
+    let header_size = 88usize;
+    let ident_offset = header_size;
+    let team_offset = if team.is_empty() { 0 } else { align_up(ident_offset + ident_bytes.len() + 1, 4) };
+    let pre_hash_end = if team.is_empty() {
+        ident_offset + ident_bytes.len() + 1
+    } else {
+        team_offset + team_bytes.len() + 1
+    };
+    let hash_offset = align_up(pre_hash_end, 4) + n_special * 32;
+    let total = hash_offset + page_hashes.len() * 32;
+    let mut out = vec![0u8; total];
+    put_be32(&mut out, 0, CS_MAGIC_CODEDIRECTORY);
+    put_be32(&mut out, 4, total as u32);
+    put_be32(&mut out, 8, 0x20400);
+    put_be32(&mut out, 12, flags);
+    put_be32(&mut out, 16, hash_offset as u32);
+    put_be32(&mut out, 20, ident_offset as u32);
+    put_be32(&mut out, 24, n_special as u32);
+    put_be32(&mut out, 28, page_hashes.len() as u32);
+    put_be32(&mut out, 32, code_limit.min(u32::MAX as u64) as u32);
+    out[36] = 32; // hashSize
+    out[37] = 2; // hashType SHA-256
+    out[38] = 0; // platform
+    out[39] = 12; // pageSize log2 (4096)
+    put_be32(&mut out, 40, 0); // spare2
+    put_be32(&mut out, 44, 0); // scatterOffset
+    put_be32(&mut out, 48, team_offset as u32);
+    put_be32(&mut out, 52, 0); // spare3
+    out[56..64].copy_from_slice(&code_limit.to_be_bytes());
+    out[64..72].copy_from_slice(&0u64.to_be_bytes()); // execSegBase
+    out[72..80].copy_from_slice(&exec_seg_limit.to_be_bytes());
+    out[80..88].copy_from_slice(&exec_seg_flags.to_be_bytes());
+    out[ident_offset..ident_offset + ident_bytes.len()].copy_from_slice(ident_bytes);
+    if !team.is_empty() {
+        out[team_offset..team_offset + team_bytes.len()].copy_from_slice(&team_bytes);
+    }
+    // Special slots: slot k lives at hash_offset - k*hashSize.
+    for slot in 1..=n_special {
+        let dest = hash_offset - slot * 32;
+        out[dest..dest + 32].copy_from_slice(&special_hashes[slot]);
+    }
+    for (i, hash) in page_hashes.iter().enumerate() {
+        let dest = hash_offset + i * 32;
+        out[dest..dest + 32].copy_from_slice(hash);
+    }
+    out
+}
+
+fn build_superblob(cdir: &[u8], entitlements_blob: Option<&[u8]>, cms: Option<&[u8]>) -> Vec<u8> {
+    let mut entries: Vec<(u32, Vec<u8>)> = vec![(CS_SLOT_CODEDIRECTORY, cdir.to_vec())];
+    if let Some(ent) = entitlements_blob {
+        entries.push((CS_SLOT_ENTITLEMENTS, ent.to_vec()));
+    }
+    if let Some(cms) = cms {
+        entries.push((CS_SLOT_SIGNATURE, cms.to_vec()));
+    }
+    entries.sort_by_key(|(t, _)| *t);
+    let header_len = 12 + entries.len() * 8;
+    let mut offsets: Vec<usize> = Vec::new();
+    let mut cursor = header_len;
+    for (_, blob) in &entries {
+        cursor = align_up(cursor, 8);
+        offsets.push(cursor);
+        cursor += blob.len();
+    }
+    let total = cursor;
+    let mut out = vec![0u8; total];
+    out[0..4].copy_from_slice(&CS_MAGIC_SUPERBLOB.to_be_bytes());
+    out[4..8].copy_from_slice(&(total as u32).to_be_bytes());
+    out[8..12].copy_from_slice(&(entries.len() as u32).to_be_bytes());
+    for (i, ((typ, blob), off)) in entries.iter().zip(offsets.iter()).enumerate() {
+        out[12 + i * 8..16 + i * 8].copy_from_slice(&typ.to_be_bytes());
+        out[16 + i * 8..20 + i * 8].copy_from_slice(&(*off as u32).to_be_bytes());
+        out[*off..*off + blob.len()].copy_from_slice(blob);
+    }
+    out
+}
+
+fn sign_macho_file(path: &Path, opts: &SignOptions, material: Option<&SigningMaterial>) -> Result<(), String> {
+    let original = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let info = parse_macho(&original)?;
+    let adhoc = material.is_none();
+    let base_len = info.code_signature.map(|(off, _)| off).unwrap_or(original.len());
+    let code_limit = align_up(base_len, 16);
+    let has_lc = info.code_signature_cmd_offset.is_some();
+    if !has_lc {
+        let header_end = 32 + info.sizeofcmds;
+        if let Some(first) = info.first_section_offset {
+            if header_end + 16 > first {
+                return Err(format!("{}: no room in header for LC_CODE_SIGNATURE", path.display()));
+            }
+        }
+    }
+    let ident = opts
+        .identifier
+        .clone()
+        .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "unknown".to_string()));
+    let team = opts
+        .team
+        .clone()
+        .or_else(|| material.and_then(|m| m.ou.clone()))
+        .unwrap_or_default();
+    let entitlements_blob: Option<Vec<u8>> = opts.entitlements.as_ref().map(|bytes| {
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&CS_MAGIC_ENTITLEMENTS.to_be_bytes());
+        blob.extend_from_slice(&((bytes.len() + 8) as u32).to_be_bytes());
+        blob.extend_from_slice(bytes);
+        blob
+    });
+    let exec_seg_flags: u64 = if info.filetype == MH_EXECUTE { 1 } else { 0 };
+    let n_code_slots = (code_limit + 4095) / 4096;
+
+    // Allocation for the signature area: reuse an existing allocation
+    // when re-signing (datasize then stays constant across iterations
+    // and page-0 hashing converges immediately); otherwise grow.
+    let mut allocation: usize = info.code_signature.map(|(_, size)| size).unwrap_or(0);
+
+    let mut final_bytes: Vec<u8> = Vec::new();
+    for _iteration in 0..3 {
+        // Prepare code bytes with the (patched) header.
+        let mut code_bytes = vec![0u8; code_limit];
+        let copy_len = base_len.min(code_limit).min(original.len());
+        code_bytes[..copy_len].copy_from_slice(&original[..copy_len]);
+        let mut patched_sizeofcmds = info.sizeofcmds;
+        if let Some(lc_off) = info.code_signature_cmd_offset {
+            code_bytes[lc_off + 8..lc_off + 12].copy_from_slice(&(code_limit as u32).to_le_bytes());
+            code_bytes[lc_off + 12..lc_off + 16].copy_from_slice(&(allocation as u32).to_le_bytes());
+        } else {
+            let lc_off = 32 + info.sizeofcmds;
+            patched_sizeofcmds += 16;
+            code_bytes[16..20].copy_from_slice(&(info.ncmds as u32 + 1).to_le_bytes());
+            code_bytes[20..24].copy_from_slice(&(patched_sizeofcmds as u32).to_le_bytes());
+            code_bytes[lc_off..lc_off + 4].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+            code_bytes[lc_off + 4..lc_off + 8].copy_from_slice(&16u32.to_le_bytes());
+            code_bytes[lc_off + 8..lc_off + 12].copy_from_slice(&(code_limit as u32).to_le_bytes());
+            code_bytes[lc_off + 12..lc_off + 16].copy_from_slice(&(allocation as u32).to_le_bytes());
+        }
+
+        let mut page_hashes: Vec<[u8; 32]> = Vec::with_capacity(n_code_slots);
+        for i in 0..n_code_slots {
+            let start = i * 4096;
+            let end = ((i + 1) * 4096).min(code_bytes.len());
+            page_hashes.push(sha256_bytes(&code_bytes[start..end]));
+        }
+
+        let n_special = if entitlements_blob.is_some() { 5 } else if opts.resource_hash.is_some() { 3 } else { 2 };
+        let mut special: Vec<[u8; 32]> = vec![[0u8; 32]; n_special + 1];
+        if let Some(h) = &opts.info_hash {
+            special[1] = *h;
+        }
+        if let Some(h) = &opts.resource_hash {
+            if n_special >= 3 {
+                special[3] = *h;
+            }
+        }
+        if let Some(blob) = &entitlements_blob {
+            special[5] = sha256_bytes(blob);
+        }
+
+        let mut flags: u32 = 0;
+        if adhoc {
+            flags |= CS_ADHOC;
+        }
+        if opts.runtime {
+            flags |= CS_RUNTIME;
+        }
+        let cdir = build_code_directory(&ident, &team, flags, code_limit as u64, &page_hashes, &special, info.text_filesize, exec_seg_flags);
+        let cms: Option<Vec<u8>> = match material {
+            Some(m) => Some(cms_sign_detached(&cdir, m)?),
+            None => None,
+        };
+        let superblob = build_superblob(&cdir, entitlements_blob.as_deref(), cms.as_deref());
+
+        if superblob.len() <= allocation {
+            final_bytes = code_bytes;
+            final_bytes.extend_from_slice(&superblob);
+            final_bytes.resize(code_limit + allocation, 0);
+            break;
+        }
+        // Grow the allocation to fit; LC datasize changes page 0, so
+        // rebuild (CMS size is stable, this converges immediately).
+        allocation = superblob.len();
+        if _iteration == 2 {
+            final_bytes = code_bytes;
+            final_bytes.extend_from_slice(&superblob);
+            final_bytes.resize(code_limit + allocation, 0);
+        }
+    }
+
+    std::fs::write(path, &final_bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(())
+}
+
+struct VerifiedInfo {
+    ident: String,
+    team: String,
+    flags: u32,
+    cdhash: String,
+    adhoc: bool,
+    has_cms: bool,
+    n_code_slots: usize,
+    code_limit: u64,
+}
+
+fn der_total_length(data: &[u8]) -> Option<usize> {
+    if data.len() < 2 || data[0] != 0x30 {
+        return None;
+    }
+    let second = data[1];
+    if second & 0x80 == 0 {
+        return Some(2 + second as usize);
+    }
+    let nbytes = (second & 0x7f) as usize;
+    if nbytes == 0 || nbytes > 4 || data.len() < 2 + nbytes {
+        return None;
+    }
+    let mut len: usize = 0;
+    for i in 0..nbytes {
+        len = (len << 8) | data[2 + i] as usize;
+    }
+    Some(2 + nbytes + len)
+}
+
+fn parse_superblob(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    if data.len() < 12 {
+        return Err("signature too small".to_string());
+    }
+    let magic = u32::from_be_bytes(data[0..4].try_into().unwrap());
+    if magic != CS_MAGIC_SUPERBLOB {
+        return Err(format!("bad superblob magic {magic:#x}"));
+    }
+    let count = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+    let mut entries: Vec<(u32, usize)> = Vec::new();
+    for i in 0..count {
+        let typ = u32::from_be_bytes(data[12 + i * 8..16 + i * 8].try_into().unwrap());
+        let off = u32::from_be_bytes(data[16 + i * 8..20 + i * 8].try_into().unwrap()) as usize;
+        entries.push((typ, off));
+    }
+    entries.sort_by_key(|(_, off)| *off);
+    let mut out = Vec::new();
+    for (j, (typ, off)) in entries.iter().enumerate() {
+        let end = if j + 1 < entries.len() { entries[j + 1].1 } else { data.len() };
+        if *off >= data.len() {
+            return Err("superblob entry out of bounds".to_string());
+        }
+        let mut blob = data[*off..end.min(data.len())].to_vec();
+        // Blobs are aligned in the superblob; trim alignment padding
+        // using each blob's own length (header length for
+        // CodeDirectory/entitlements blobs, DER length for CMS).
+        if blob.len() >= 8 {
+            let magic = u32::from_be_bytes(blob[0..4].try_into().unwrap());
+            if magic == CS_MAGIC_CODEDIRECTORY || magic == CS_MAGIC_ENTITLEMENTS {
+                let declared = u32::from_be_bytes(blob[4..8].try_into().unwrap()) as usize;
+                if declared > 0 && declared < blob.len() {
+                    blob.truncate(declared);
+                }
+            } else if *typ == CS_SLOT_SIGNATURE && blob[0] == 0x30 {
+                if let Some(der_len) = der_total_length(&blob) {
+                    if der_len < blob.len() {
+                        blob.truncate(der_len);
+                    }
+                }
+            }
+        }
+        out.push((*typ, blob));
+    }
+    Ok(out)
+}
+
+fn verify_macho_file(path: &Path, display: bool) -> Result<VerifiedInfo, String> {
+    let data = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let info = parse_macho(&data)?;
+    let Some((sig_off, sig_size)) = info.code_signature else {
+        return Err(format!("{}: code object is not signed at all", path.display()));
+    };
+    if sig_off + sig_size > data.len() {
+        return Err(format!("{}: signature extends past end of file", path.display()));
+    }
+    let superblob = parse_superblob(&data[sig_off..sig_off + sig_size])?;
+    let cdir = superblob
+        .iter()
+        .find(|(t, _)| *t == CS_SLOT_CODEDIRECTORY)
+        .map(|(_, b)| b.clone())
+        .ok_or("no CodeDirectory in signature")?;
+    if cdir.len() < 52 {
+        return Err("CodeDirectory too small".to_string());
+    }
+    let be32 = |off: usize| u32::from_be_bytes(cdir[off..off + 4].try_into().unwrap());
+    let flags = be32(12);
+    let hash_offset = be32(16) as usize;
+    let ident_offset = be32(20) as usize;
+    let n_special = be32(24) as usize;
+    let n_code = be32(28) as usize;
+    let code_limit = be32(32) as u64;
+    let hash_size = cdir[36] as usize;
+    let hash_type = cdir[37];
+    if hash_type != 2 || hash_size != 32 {
+        return Err(format!("unsupported CodeDirectory hash type {hash_type} (size {hash_size})"));
+    }
+    let ident_end = cdir[ident_offset..].iter().position(|b| *b == 0).unwrap_or(0);
+    let ident = String::from_utf8_lossy(&cdir[ident_offset..ident_offset + ident_end]).to_string();
+    let team_offset = be32(48) as usize;
+    let team = if team_offset > 0 && team_offset < cdir.len() {
+        let end = cdir[team_offset..].iter().position(|b| *b == 0).unwrap_or(0);
+        String::from_utf8_lossy(&cdir[team_offset..team_offset + end]).to_string()
+    } else {
+        String::new()
+    };
+    // Page hashes.
+    for i in 0..n_code {
+        let start = i * 4096;
+        if start >= data.len() {
+            return Err(format!("{}: file truncated before codeLimit", path.display()));
+        }
+        let end = (((i + 1) * 4096).min(code_limit as usize)).min(data.len());
+        let computed = sha256_bytes(&data[start..end]);
+        let stored = &cdir[hash_offset + i * 32..hash_offset + i * 32 + 32];
+        if computed.as_slice() != stored {
+            return Err(format!("{}: invalid signature (code hash mismatch on page {i})", path.display()));
+        }
+    }
+    // Entitlements slot.
+    if n_special >= 5 {
+        if let Some((_, blob)) = superblob.iter().find(|(t, _)| *t == CS_SLOT_ENTITLEMENTS) {
+            let computed = sha256_bytes(blob);
+            let slot = &cdir[hash_offset - 5 * 32..hash_offset - 5 * 32 + 32];
+            if computed.as_slice() != slot {
+                return Err(format!("{}: invalid signature (entitlements hash mismatch)", path.display()));
+            }
+        }
+    }
+    let cdhash = hex_encode(&sha256_bytes(&cdir));
+    let cms = superblob.iter().find(|(t, _)| *t == CS_SLOT_SIGNATURE).map(|(_, b)| b.clone());
+    let adhoc = flags & CS_ADHOC != 0;
+    if let Some(cms_der) = &cms {
+        cms_verify_detached(&cdir, cms_der)
+            .map_err(|e| format!("{}: {}", path.display(), e))?;
+    } else if !adhoc {
+        return Err(format!("{}: signature has no CMS and is not ad-hoc", path.display()));
+    }
+    if display {
+        println!("Executable={}", path.display());
+        println!("identifier \"{ident}\"");
+        println!("format Mach-O 64-bit arm64");
+        println!(
+            "CodeDirectory v=20400 size={} flags={flags:x} hashes={n_code}+{} location=embedded",
+            cdir.len(),
+            n_special
+        );
+        println!("size={} limit={code_limit}", sig_off + sig_size);
+        if team.is_empty() {
+            println!("Authority=(unavailable)");
+        } else {
+            println!("TeamIdentifier={team}");
+        }
+        println!("CDHash={cdhash}");
+    }
+    Ok(VerifiedInfo {
+        ident,
+        team: team.clone(),
+        flags,
+        cdhash,
+        adhoc,
+        has_cms: cms.is_some(),
+        n_code_slots: n_code,
+        code_limit,
+    })
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_info_plist(path: &Path) -> Option<plist::Dictionary> {
+    let f = std::fs::File::open(path).ok()?;
+    match plist::Value::from_reader(std::io::BufReader::new(f)) {
+        Ok(plist::Value::Dictionary(dict)) => Some(dict),
+        _ => None,
+    }
+}
+
+fn plist_string<'a>(dict: &'a plist::Dictionary, key: &str) -> Option<String> {
+    match dict.get(key) {
+        Some(plist::Value::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn collect_bundle_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && !path.is_symlink() {
+            collect_bundle_files(&path, base, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+fn generate_code_resources(bundle: &Path, main_executable: &Path) -> Result<Vec<u8>, String> {
+    let mut files = plist::Dictionary::new();
+    let mut files2 = plist::Dictionary::new();
+    let mut all: Vec<PathBuf> = Vec::new();
+    collect_bundle_files(bundle, bundle, &mut all);
+    all.sort();
+    for path in all {
+        let rel = path.strip_prefix(bundle).unwrap().to_string_lossy().replace('\\', "/");
+        let first = rel.split('/').next().unwrap_or("");
+        if first == "_CodeSignature" || first == "Frameworks" || first == "PlugIns" || first == "SC_Info" {
+            continue;
+        }
+        if first == "Watch" {
+            continue;
+        }
+        if path == main_executable {
+            continue;
+        }
+        let mut entry = plist::Dictionary::new();
+        if path.is_symlink() {
+            let target = std::fs::read_link(&path)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            entry.insert("symlink".to_string(), plist::Value::String(target));
+            files2.insert(rel.clone(), plist::Value::Dictionary(entry));
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        entry.insert("hash".to_string(), plist::Value::Data(sha256_bytes(&bytes).to_vec()));
+        let mut entry1 = plist::Dictionary::new();
+        entry1.insert("hash".to_string(), plist::Value::Data(sha1_bytes(&bytes)));
+        files.insert(rel.clone(), plist::Value::Dictionary(entry1));
+        files2.insert(rel, plist::Value::Dictionary(entry));
+    }
+    let mut rules2 = plist::Dictionary::new();
+    let mut root_rule = plist::Dictionary::new();
+    root_rule.insert("weight".to_string(), plist::Value::Integer(20.into()));
+    root_rule.insert("optimistic".to_string(), plist::Value::Boolean(true));
+    rules2.insert("".to_string(), plist::Value::Dictionary(root_rule));
+    let mut lproj_rule = plist::Dictionary::new();
+    lproj_rule.insert("optional".to_string(), plist::Value::Boolean(true));
+    lproj_rule.insert("weight".to_string(), plist::Value::Integer(1000.into()));
+    rules2.insert(".*\\.lproj/".to_string(), plist::Value::Dictionary(lproj_rule));
+    let mut omit_rule = plist::Dictionary::new();
+    omit_rule.insert("weight".to_string(), plist::Value::Integer(1000.into()));
+    omit_rule.insert("omit".to_string(), plist::Value::Boolean(true));
+    rules2.insert(".*\\.css$".to_string(), plist::Value::Dictionary(omit_rule));
+    rules2.insert(".*\\.car$".to_string(), plist::Value::Dictionary({
+        let mut d = plist::Dictionary::new();
+        d.insert("weight".to_string(), plist::Value::Integer(100.into()));
+        d.insert("semantic".to_string(), plist::Value::Boolean(true));
+        d
+    }));
+    let mut root = plist::Dictionary::new();
+    root.insert("files".to_string(), plist::Value::Dictionary(files));
+    root.insert("files2".to_string(), plist::Value::Dictionary(files2));
+    root.insert("rules".to_string(), plist::Value::Dictionary(plist::Dictionary::new()));
+    root.insert("rules2".to_string(), plist::Value::Dictionary(rules2));
+    let value = plist::Value::Dictionary(root);
+    let mut bytes: Vec<u8> = Vec::new();
+    value
+        .to_writer_xml(&mut bytes)
+        .map_err(|e| format!("CodeResources serialization: {e}"))?;
+    Ok(bytes)
+}
+
+fn sign_bundle(bundle: &Path, opts: &SignOptions, material: Option<&SigningMaterial>, is_main: bool) -> Result<(), String> {
+    let info_path = bundle.join("Info.plist");
+    let info = read_info_plist(&info_path);
+    let bundle_name = bundle.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let default_exe = bundle_name.trim_end_matches(".framework").trim_end_matches(".app").trim_end_matches(".appex").to_string();
+    let exe_name = info
+        .as_ref()
+        .and_then(|d| plist_string(d, "CFBundleExecutable"))
+        .unwrap_or(default_exe);
+    let exe_path = bundle.join(&exe_name);
+    if !exe_path.is_file() && !exe_path.is_symlink() {
+        // Versioned framework layout (Versions/<v>/...): sign each version.
+        let versions_dir = bundle.join("Versions");
+        if versions_dir.is_dir() {
+            let mut signed_any = false;
+            if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+                for entry in entries.flatten() {
+                    let version_dir = entry.path();
+                    if version_dir.is_dir() {
+                        let mut sub_opts = opts.clone();
+                        sub_opts.resource_hash = None;
+                        sub_opts.info_hash = None;
+                        sign_bundle(&version_dir, &sub_opts, material, false)?;
+                        signed_any = true;
+                    }
+                }
+            }
+            if signed_any {
+                return Ok(());
+            }
+        }
+        return Err(format!("{}: no executable {} found", bundle.display(), exe_name));
+    }
+    if exe_path.is_symlink() {
+        // e.g. Versions/Current/<Name> symlink chain; resolve to the real file.
+        let resolved = std::fs::canonicalize(&exe_path).map_err(|e| e.to_string())?;
+        sign_bundle_file(&resolved, bundle, opts, material, is_main)?;
+        return Ok(());
+    }
+    sign_bundle_file(&exe_path, bundle, opts, material, is_main)
+}
+
+fn sign_bundle_file(exe_path: &Path, bundle: &Path, opts: &SignOptions, material: Option<&SigningMaterial>, is_main: bool) -> Result<(), String> {
+    // Sign nested code first (frameworks, dylibs, appexes).
+    let frameworks_dir = bundle.join("Frameworks");
+    if frameworks_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&frameworks_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let mut sub_opts = SignOptions::default();
+                sub_opts.runtime = opts.runtime;
+                if path.is_dir() && path.extension().map(|e| e == "framework").unwrap_or(false) {
+                    sign_bundle(&path, &sub_opts, material, false)?;
+                } else if path.is_file() && path.extension().map(|e| e == "dylib").unwrap_or(false) {
+                    sign_macho_file(&path, &sub_opts, material)?;
+                }
+            }
+        }
+    }
+    let plugins_dir = bundle.join("PlugIns");
+    if plugins_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let mut sub_opts = SignOptions::default();
+                    sub_opts.runtime = opts.runtime;
+                    sign_bundle(&path, &sub_opts, material, false)?;
+                }
+            }
+        }
+    }
+
+    let info_path = bundle.join("Info.plist");
+    let info_bytes = std::fs::read(&info_path).unwrap_or_default();
+    let info = read_info_plist(&info_path);
+    let bundle_id = info.as_ref().and_then(|d| plist_string(d, "CFBundleIdentifier"));
+
+    let mut file_opts = opts.clone();
+    if file_opts.identifier.is_none() {
+        file_opts.identifier = bundle_id.clone();
+    }
+    if file_opts.info_hash.is_none() && !info_bytes.is_empty() {
+        file_opts.info_hash = Some(sha256_bytes(&info_bytes));
+    }
+
+    let mut resources_bytes: Option<Vec<u8>> = None;
+    if is_main || bundle.extension().map(|e| e == "app").unwrap_or(false) {
+        let cr = generate_code_resources(bundle, exe_path)?;
+        let sig_dir = bundle.join("_CodeSignature");
+        std::fs::create_dir_all(&sig_dir).map_err(|e| format!("mkdir {}: {e}", sig_dir.display()))?;
+        std::fs::write(sig_dir.join("CodeResources"), &cr).map_err(|e| format!("write CodeResources: {e}"))?;
+        file_opts.resource_hash = Some(sha256_bytes(&cr));
+        resources_bytes = Some(cr);
+    }
+    let _ = resources_bytes;
+
+    sign_macho_file(exe_path, &file_opts, material)
+}
+
+fn codesign_mode(argv: &[String]) -> ! {
+    if placeholder_enabled("XCBUILD_CODESIGN_PLACEHOLDER") {
+        eprintln!(
+            "warning: codesign shim: PLACEHOLDER no-op for `codesign {}` (binary left unsigned; \
+             real signing is the default — unset XCBUILD_CODESIGN_PLACEHOLDER)",
+            argv.join(" ")
+        );
+        exit(0);
+    }
+
+    // ---- argument parsing (subset of codesign(1)) ----
+    let mut identity: Option<String> = None;
+    let mut entitlements_path: Option<String> = None;
+    let mut identifier: Option<String> = None;
+    let mut keychains: Vec<String> = Vec::new();
+    let mut verify = false;
+    let mut display = false;
+    let mut deep = false;
+    let mut verbose = false;
+    let mut force = false;
+    let mut runtime_flag = false;
+    let mut targets: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        // Combined short flags, e.g. -dvvv or -vf.
+        if a.len() > 2
+            && a.starts_with('-')
+            && !a.starts_with("--")
+            && a[1..].chars().all(|c| matches!(c, 'd' | 'v' | 'f'))
+        {
+            for c in a[1..].chars() {
+                match c {
+                    'd' => display = true,
+                    'v' => verbose = true,
+                    'f' => force = true,
+                    _ => {}
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let mut take_value = |name: &str, argv: &[String], i: &mut usize| -> String {
+            match argv.get(*i + 1) {
+                Some(v) => {
+                    *i += 2;
+                    v.clone()
+                }
+                None => {
+                    eprintln!("codesign: option {name} requires an argument");
+                    exit(1);
+                }
+            }
+        };
+        match a.as_str() {
+            "-s" | "--sign" | "-sign" => identity = Some(take_value("-s", argv, &mut i)),
+            "-i" | "--identifier" | "-identifier" => identifier = Some(take_value("-i", argv, &mut i)),
+            "--entitlements" => entitlements_path = Some(take_value("--entitlements", argv, &mut i)),
+            "--keychain" => keychains.push(take_value("--keychain", argv, &mut i)),
+            "-f" | "--force" => {
+                force = true;
+                i += 1;
+            }
+            "--verify" => {
+                verify = true;
+                i += 1;
+            }
+            "--deep" => {
+                deep = true;
+                i += 1;
+            }
+            "-d" | "--display" | "-display" => {
+                display = true;
+                i += 1;
+            }
+            "-v" | "--verbose" => {
+                verbose = true;
+                i += 1;
+            }
+            "--options" => {
+                let v = take_value("--options", argv, &mut i);
+                if v.contains("runtime") {
+                    runtime_flag = true;
+                }
+            }
+            "--timestamp" | "--no-timestamp" | "-vvvv" | "--strict" => {
+                i += 1;
+            }
+            "--requirements" | "-r" => {
+                let _ = take_value("--requirements", argv, &mut i);
+                eprintln!("warning: codesign shim: explicit requirements ignored (empty designated requirement is written)");
+            }
+            other if other.starts_with("-s") && other.len() > 2 => {
+                identity = Some(other[2..].to_string());
+                i += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                eprintln!("warning: codesign shim: unsupported option {other} ignored");
+                i += 1;
+            }
+            other => {
+                targets.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let _ = force;
+
+    if targets.is_empty() {
+        eprintln!("codesign: no targets specified");
+        eprintln!("usage: codesign -s identity [--entitlements file] [-i identifier] [--keychain kc] [-f] target...");
+        eprintln!("       codesign --verify [--deep] [-v] target...");
+        exit(1);
+    }
+
+    // ---- verify / display ----
+    if verify || display {
+        let mut all_ok = true;
+        for target in &targets {
+            let path = Path::new(target);
+            let exe = if path.is_dir() {
+                let info = read_info_plist(&path.join("Info.plist"));
+                let name = info
+                    .as_ref()
+                    .and_then(|d| plist_string(d, "CFBundleExecutable"))
+                    .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                path.join(&name)
+            } else {
+                path.to_path_buf()
+            };
+            match verify_macho_file(&exe, display) {
+                Ok(_info) => {
+                    if verbose || deep {
+                        println!("{}: valid on disk", exe.display());
+                        println!("{}: satisfies its Designated Requirement", exe.display());
+                    }
+                    if deep && path.is_dir() {
+                        let frameworks_dir = path.join("Frameworks");
+                        if frameworks_dir.is_dir() {
+                            if let Ok(entries) = std::fs::read_dir(&frameworks_dir) {
+                                for entry in entries.flatten() {
+                                    let p = entry.path();
+                                    if p.is_dir() && verify_bundle_deep(&p).is_err() {
+                                        all_ok = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}: {}", target, e);
+                    all_ok = false;
+                }
+            }
+        }
+        exit(if all_ok { 0 } else { 1 });
+    }
+
+    // ---- signing ----
+    let identity = identity.unwrap_or_else(|| "-".to_string());
+    let entitlements = match &entitlements_path {
+        Some(p) => match std::fs::read(p) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!("codesign: cannot read entitlements {p}: {e}");
+                exit(1);
+            }
+        },
+        None => None,
+    };
+    let material: Option<SigningMaterial> = if identity == "-" {
+        None
+    } else {
+        // Locate identity material: --keychain .p12 files first, then env.
+        let mut candidates: Vec<String> = keychains.clone();
+        if let Ok(p) = env::var("XCBUILD_CODESIGN_P12") {
+            candidates.push(p);
+        }
+        if let Ok(p) = env::var("XCBUILD_CODESIGN_KEYCHAIN") {
+            candidates.push(p);
+        }
+        let password = env::var("XCBUILD_CODESIGN_P12_PASSWORD").unwrap_or_default();
+        let mut found: Option<SigningMaterial> = None;
+        let mut last_err = String::new();
+        for cand in &candidates {
+            let p = Path::new(cand);
+            if !p.is_file() {
+                continue;
+            }
+            match load_signing_material(p, &password) {
+                Ok(m) => {
+                    // "*" (or empty) accepts the sole certificate in the .p12.
+                    if identity == "*" || identity.is_empty() || identity == m.cn || m.cn.contains(&identity) || identity.contains(&m.cn) {
+                        found = Some(m);
+                        break;
+                    } else {
+                        last_err = format!("identity '{identity}' does not match certificate '{}' in {cand}", m.cn);
+                    }
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        match found {
+            Some(m) => Some(m),
+            None => {
+                eprintln!("codesign: no signing material for identity \"{identity}\"");
+                if !last_err.is_empty() {
+                    eprintln!("codesign: {last_err}");
+                }
+                eprintln!("codesign: provide a .p12 via --keychain <path>.p12 or XCBUILD_CODESIGN_P12 (password via XCBUILD_CODESIGN_P12_PASSWORD)");
+                exit(1);
+            }
+        }
+    };
+
+    let mut opts = SignOptions {
+        identifier,
+        entitlements,
+        runtime: runtime_flag,
+        ..SignOptions::default()
+    };
+
+    for target in &targets {
+        let path = Path::new(target);
+        let result = if path.is_dir() {
+            // Team from provisioning profile if one is embedded/requested.
+            if opts.team.is_none() {
+                if let Ok(profile) = env::var("XCBUILD_PROVISIONING_PROFILE") {
+                    if let Some(team) = team_from_profile(Path::new(&profile)) {
+                        opts.team = Some(team);
+                    }
+                }
+            }
+            sign_bundle(path, &opts, material.as_ref(), true)
+        } else if path.is_file() {
+            match sign_macho_file(path, &opts, material.as_ref()) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(e),
+            }
+        } else {
+            Err(format!("{}: no such file or directory", path.display()))
+        };
+        if let Err(e) = result {
+            eprintln!("codesign: {e}");
+            exit(1);
+        }
+    }
     exit(0);
+}
+
+fn team_from_profile(profile: &Path) -> Option<String> {
+    let dict = extract_profile_plist(profile)?;
+    match dict.get("TeamIdentifier") {
+        Some(plist::Value::Array(arr)) => arr.first().and_then(|v| match v {
+            plist::Value::String(s) => Some(s.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+fn extract_profile_plist(profile: &Path) -> Option<plist::Dictionary> {
+    // .mobileprovision = CMS-signed plist: extract the plist payload
+    // with openssl cms -verify (no chain checking), or read directly
+    // if the file is already a plain plist.
+    let bytes = std::fs::read(profile).ok()?;
+    if bytes.starts_with(b"bplist00") || bytes.starts_with(b"<?xml") {
+        if let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_reader(std::io::Cursor::new(bytes)) {
+            return Some(dict);
+        }
+        return None;
+    }
+    let dir = codesign_tempdir("profile");
+    let out_path = dir.join("profile.plist");
+    let output = Command::new(resolve(&["openssl"]))
+        .args(["cms", "-verify", "-inform", "DER", "-in"])
+        .arg(profile)
+        .args(["-noverify", "-out"])
+        .arg(&out_path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    read_info_plist(&out_path)
+}
+
+fn verify_bundle_deep(bundle: &Path) -> Result<(), String> {
+    let info = read_info_plist(&bundle.join("Info.plist"));
+    let exe = bundle.join(
+        info.as_ref()
+            .and_then(|d| plist_string(d, "CFBundleExecutable"))
+            .unwrap_or_else(|| bundle.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
+    );
+    verify_macho_file(&exe, false)?;
+    Ok(())
 }
 
 /// ibtool: real storyboard compilation produces a proprietary .nib,

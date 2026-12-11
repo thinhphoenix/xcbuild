@@ -9,6 +9,10 @@
 #ifndef __pbxbuild_Tool_Invocation_h
 #define __pbxbuild_Tool_Invocation_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <dependency/DependencyInfoFormat.h>
 
 #include <string>

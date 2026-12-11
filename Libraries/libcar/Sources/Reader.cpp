@@ -78,11 +78,15 @@ void Reader::
 renditionIterate(std::function<void(Rendition const &)> const &iterator) const
 {
     auto keyfmt = *_keyfmt;
+    // identifier_list lives in a packed struct; copy it to an aligned
+    // buffer instead of taking the address of the packed member.
+    std::vector<uint32_t> identifiers(keyfmt->num_identifiers);
+    memcpy(identifiers.data(), keyfmt->identifier_list, sizeof(uint32_t) * keyfmt->num_identifiers);
     for (const auto &it : _renditionValues) {
         KeyValuePair kv = (KeyValuePair)it.second;
         car_rendition_key *rendition_key = (car_rendition_key *)kv.key;
         struct car_rendition_value *rendition_value = (struct car_rendition_value *)kv.value;
-        AttributeList attributes = AttributeList::Load(keyfmt->num_identifiers, keyfmt->identifier_list, rendition_key);
+        AttributeList attributes = AttributeList::Load(keyfmt->num_identifiers, identifiers.data(), rendition_key);
         Rendition rendition = Rendition::Load(attributes, rendition_value);
         iterator(rendition);
     }
@@ -259,12 +263,15 @@ lookupRenditions(Facet const &facet) const
     }
 
     auto keyfmt = *_keyfmt;
+    // See above: copy the packed identifier_list into an aligned buffer.
+    std::vector<uint32_t> identifiers(keyfmt->num_identifiers);
+    memcpy(identifiers.data(), keyfmt->identifier_list, sizeof(uint32_t) * keyfmt->num_identifiers);
     auto lookupRendition = _renditionValues.equal_range(*facet_identifier);
     for (auto it = lookupRendition.first; it != lookupRendition.second; ++it) {
         KeyValuePair value = (KeyValuePair)it->second;
         car_rendition_key *rendition_key = (car_rendition_key *)value.key;
         struct car_rendition_value *rendition_value = (struct car_rendition_value *)value.value;
-        AttributeList attributes = AttributeList::Load(keyfmt->num_identifiers, keyfmt->identifier_list, rendition_key);
+        AttributeList attributes = AttributeList::Load(keyfmt->num_identifiers, identifiers.data(), rendition_key);
         Rendition rendition = Rendition::Load(attributes, rendition_value);
         result.push_back(rendition);
     }

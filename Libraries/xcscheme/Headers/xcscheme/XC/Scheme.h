@@ -9,6 +9,10 @@
 #ifndef __xcscheme_XC_Scheme_h
 #define __xcscheme_XC_Scheme_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <xcscheme/XC/Actions.h>
 
 namespace libutil { class Filesystem; }

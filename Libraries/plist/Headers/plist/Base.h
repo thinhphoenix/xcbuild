@@ -10,6 +10,18 @@
 #define __plist_Base_h
 
 #include <memory>
+#include <cstdint>
+
+// Modernization shim: see libutil/Base.h — re-export fixed-width integer
+// names that older standard libraries leaked into the global namespace.
+using std::int8_t;
+using std::int16_t;
+using std::int32_t;
+using std::int64_t;
+using std::uint8_t;
+using std::uint16_t;
+using std::uint32_t;
+using std::uint64_t;
 
 namespace plist {
 

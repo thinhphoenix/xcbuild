@@ -9,6 +9,10 @@
 #ifndef __acdriver_Output_h
 #define __acdriver_Output_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <memory>
 #include <string>
 #include <unordered_map>

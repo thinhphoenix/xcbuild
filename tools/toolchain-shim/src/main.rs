@@ -713,9 +713,135 @@ fn debug_link(translated: &[String]) {
 
 // ---------- clang modes ----------
 
+fn is_source_path(tok: &str) -> bool {
+    if tok.starts_with('-') {
+        return false;
+    }
+    let lower = tok.to_ascii_lowercase();
+    (lower.ends_with(".c")
+        || lower.ends_with(".cc")
+        || lower.ends_with(".cpp")
+        || lower.ends_with(".cxx")
+        || lower.ends_with(".c++")
+        || lower.ends_with(".m")
+        || lower.ends_with(".mm")
+        || lower.ends_with(".s"))
+        && Path::new(tok).is_file()
+}
+
+/// One-shot clang invocations (compile + link in a single command, as
+/// the Flutter tool issues: `xcrun clang -x c -arch arm64 stub.cc
+/// -dynamiclib ... -o App`) reach us as link invocations containing
+/// source files, which ld64.lld cannot consume. Compile each source
+/// to a temporary object with the system clang, then link with the
+/// objects substituted for the sources.
+fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> {
+    let sources: Vec<String> = argv.iter().filter(|a| is_source_path(a)).cloned().collect();
+    if sources.is_empty() {
+        return None;
+    }
+    // Derive --target from -arch / -m*-version-min=, as in compile mode.
+    let mut arch: Option<String> = None;
+    let mut deployment: Option<(String, String)> = None;
+    let mut explicit_target: Option<String> = None;
+    let mut sysroot: Option<String> = None;
+    let mut lang: Option<String> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        match a.as_str() {
+            "-arch" => arch = argv.get(i + 1).cloned(),
+            "-x" => lang = argv.get(i + 1).cloned(),
+            "-isysroot" => sysroot = argv.get(i + 1).cloned(),
+            _ => {
+                if let Some(t) = a.strip_prefix("--target=") {
+                    explicit_target = Some(t.to_string());
+                }
+                if a.starts_with("-isysroot=") {
+                    sysroot = Some(a["-isysroot=".len()..].to_string());
+                }
+                if a.starts_with("-m") && a.contains("-version-min=") {
+                    if let Some((p, v)) = deployment_from_flag(a) {
+                        deployment = Some((p, v.to_string()));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    let target = explicit_target.unwrap_or_else(|| {
+        let arch = arch.unwrap_or_else(|| "arm64".to_string());
+        let (plat, ver) = deployment.unwrap_or_else(|| ("ios".to_string(), "12.0".to_string()));
+        format!("{arch}-apple-{plat}{ver}")
+    });
+
+    let dir = env::temp_dir().join(format!("toolchain-shim-oneshot-{}", std::process::id()));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let mut objects: Vec<String> = Vec::new();
+    for (idx, src) in sources.iter().enumerate() {
+        let obj = dir.join(format!("src{idx}.o"));
+        let lower = src.to_ascii_lowercase();
+        let is_cxx = name.contains("++")
+            || lower.ends_with(".cc")
+            || lower.ends_with(".cpp")
+            || lower.ends_with(".cxx")
+            || lower.ends_with(".c++")
+            || lower.ends_with(".mm");
+        let program = clang_program(is_cxx);
+        let mut cmd = Command::new(&program);
+        cmd.arg(format!("--target={target}"));
+        if let Some(sysroot) = &sysroot {
+            cmd.arg("-isysroot").arg(sysroot);
+        }
+        if let Some(lang) = &lang {
+            // Honor a driver-wide -x (e.g. `-x c` applied to a .cc file).
+            cmd.arg("-x").arg(lang);
+        }
+        cmd.arg("-c").arg(src).arg("-o").arg(&obj);
+        match cmd.status() {
+            Ok(status) if status.success() => objects.push(obj.to_string_lossy().to_string()),
+            Ok(status) => {
+                eprintln!("toolchain-shim: one-shot compile of {src} failed (exit {status})");
+                exit(1);
+            }
+            Err(e) => {
+                eprintln!("toolchain-shim: cannot run {program} for one-shot compile: {e}");
+                exit(1);
+            }
+        }
+    }
+
+    // Substitute objects for sources in the original argv (in order),
+    // dropping any driver -x and its value (inputs are objects now).
+    let mut substituted: Vec<String> = Vec::new();
+    let mut obj_iter = objects.into_iter();
+    let mut skip_next = false;
+    for a in argv {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "-x" {
+            skip_next = true;
+            continue;
+        }
+        if is_source_path(a) {
+            if let Some(obj) = obj_iter.next() {
+                substituted.push(obj);
+                continue;
+            }
+        }
+        substituted.push(a.clone());
+    }
+    Some(substituted)
+}
+
 fn clang_mode(name: &str, argv: &[String]) -> ! {
     if is_link_invocation(argv) {
-        let translated = translate_link(argv);
+        let link_argv = compile_sources_for_link(name, argv).unwrap_or_else(|| argv.to_vec());
+        let translated = translate_link(&link_argv);
         debug_link(&translated);
         exec(&ld64_program(), &translated);
     }
@@ -1020,12 +1146,327 @@ fn infer_value(s: &str) -> plist::Value {
     }
 }
 
+/// Minimal JSON -> plist::Value parser for `plutil -insert/-replace
+/// -json <value>` (the Flutter tool inserts e.g.
+/// `[" _dartVmService._tcp"]` arrays). Supports objects, arrays,
+/// strings, numbers, booleans; null is rejected (no plist null).
+fn parse_json_value(s: &str) -> Result<plist::Value, String> {
+    struct P<'a> {
+        chars: Vec<char>,
+        pos: usize,
+        src: &'a str,
+    }
+    impl<'a> P<'a> {
+        fn peek(&self) -> Option<char> {
+            self.chars.get(self.pos).copied()
+        }
+        fn ws(&mut self) {
+            while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+                self.pos += 1;
+            }
+        }
+        fn value(&mut self) -> Result<plist::Value, String> {
+            self.ws();
+            match self.peek() {
+                Some('{') => {
+                    self.pos += 1;
+                    let mut dict = plist::Dictionary::new();
+                    self.ws();
+                    if self.peek() == Some('}') {
+                        self.pos += 1;
+                        return Ok(plist::Value::Dictionary(dict));
+                    }
+                    loop {
+                        self.ws();
+                        let key = match self.value()? {
+                            plist::Value::String(s) => s,
+                            _ => return Err("object key must be a string".to_string()),
+                        };
+                        self.ws();
+                        if self.peek() != Some(':') {
+                            return Err(format!("expected ':' at {}", self.pos));
+                        }
+                        self.pos += 1;
+                        let val = self.value()?;
+                        dict.insert(key, val);
+                        self.ws();
+                        match self.peek() {
+                            Some(',') => self.pos += 1,
+                            Some('}') => {
+                                self.pos += 1;
+                                break;
+                            }
+                            other => return Err(format!("expected ',' or '}}' got {other:?}")),
+                        }
+                    }
+                    Ok(plist::Value::Dictionary(dict))
+                }
+                Some('[') => {
+                    self.pos += 1;
+                    let mut arr = Vec::new();
+                    self.ws();
+                    if self.peek() == Some(']') {
+                        self.pos += 1;
+                        return Ok(plist::Value::Array(arr));
+                    }
+                    loop {
+                        arr.push(self.value()?);
+                        self.ws();
+                        match self.peek() {
+                            Some(',') => self.pos += 1,
+                            Some(']') => {
+                                self.pos += 1;
+                                break;
+                            }
+                            other => return Err(format!("expected ',' or ']' got {other:?}")),
+                        }
+                    }
+                    Ok(plist::Value::Array(arr))
+                }
+                Some('"') => Ok(plist::Value::String(self.string()?)),
+                Some('t') => self.keyword("true", plist::Value::Boolean(true)),
+                Some('f') => self.keyword("false", plist::Value::Boolean(false)),
+                Some('n') => Err("null has no plist representation".to_string()),
+                Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
+                other => Err(format!("unexpected {other:?} at {}", self.pos)),
+            }
+        }
+        fn keyword(&mut self, kw: &str, val: plist::Value) -> Result<plist::Value, String> {
+            let kw_chars: Vec<char> = kw.chars().collect();
+            if self.chars.len() >= self.pos + kw_chars.len()
+                && self.chars[self.pos..self.pos + kw_chars.len()] == kw_chars[..]
+            {
+                self.pos += kw_chars.len();
+                Ok(val)
+            } else {
+                Err(format!("invalid literal at {}", self.pos))
+            }
+        }
+        fn string(&mut self) -> Result<String, String> {
+            // assumes peek() == '"'
+            self.pos += 1;
+            let mut out = String::new();
+            loop {
+                let c = self.peek().ok_or("unterminated string")?;
+                self.pos += 1;
+                match c {
+                    '"' => break,
+                    '\\' => {
+                        let e = self.peek().ok_or("unterminated escape")?;
+                        self.pos += 1;
+                        match e {
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            '/' => out.push('/'),
+                            'b' => out.push('\u{8}'),
+                            'f' => out.push('\u{c}'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            'u' => {
+                                let hex: String = self.chars.get(self.pos..self.pos + 4).ok_or("bad \\u escape")?.iter().collect();
+                                let cp = u32::from_str_radix(&hex, 16).map_err(|_| "bad \\u escape")?;
+                                self.pos += 4;
+                                out.push(char::from_u32(cp).ok_or("bad \\u codepoint")?);
+                            }
+                            other => return Err(format!("bad escape \\{other}")),
+                        }
+                    }
+                    c => out.push(c),
+                }
+            }
+            Ok(out)
+        }
+        fn number(&mut self) -> Result<plist::Value, String> {
+            let start = self.pos;
+            if self.peek() == Some('-') {
+                self.pos += 1;
+            }
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '.'|'e'|'E'|'+'|'-')) {
+                self.pos += 1;
+            }
+            let text: String = self.chars[start..self.pos].iter().collect();
+            if !text.contains(['.', 'e', 'E']) {
+                if let Ok(v) = text.parse::<i64>() {
+                    return Ok(plist::Value::Integer(v.into()));
+                }
+            }
+            text.parse::<f64>()
+                .map(plist::Value::Real)
+                .map_err(|_| format!("bad number {text}"))
+        }
+    }
+    let mut p = P {
+        chars: s.chars().collect(),
+        pos: 0,
+        src: s,
+    };
+    let v = p.value()?;
+    p.ws();
+    if p.pos != p.chars.len() {
+        return Err(format!("trailing characters at {}", p.pos));
+    }
+    let _ = p.src;
+    Ok(v)
+}
+
+fn plist_to_json(value: &plist::Value, out: &mut String) {
+    match value {
+        plist::Value::Dictionary(dict) => {
+            out.push('{');
+            for (idx, (k, v)) in dict.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                plist_to_json(&plist::Value::String(k.clone()), out);
+                out.push(':');
+                plist_to_json(v, out);
+            }
+            out.push('}');
+        }
+        plist::Value::Array(arr) => {
+            out.push('[');
+            for (idx, v) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                plist_to_json(v, out);
+            }
+            out.push(']');
+        }
+        plist::Value::String(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        plist::Value::Integer(i) => out.push_str(&i.to_string()),
+        plist::Value::Real(r) => out.push_str(&r.to_string()),
+        plist::Value::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
+        plist::Value::Date(d) => plist_to_json(&plist::Value::String(format!("{d:?}")), out),
+        plist::Value::Data(data) => {
+            // Base64 not available; emit hex-less placeholder string.
+            out.push_str(&format!("\"<data {} bytes>\"", data.len()));
+        }
+        plist::Value::Uid(u) => out.push_str(&format!("{u:?}")),
+        _ => out.push_str("\"<unsupported>\""),
+    }
+}
+
+fn plist_set_at(root: &mut plist::Value, keypath: &str, new_value: plist::Value, replace: bool) -> Result<(), String> {
+    let comps: Vec<String> = keypath.split('.').map(|s| s.to_string()).collect();
+    fn descend<'a>(cur: &'a mut plist::Value, comps: &[String], create: bool) -> Result<&'a mut plist::Value, String> {
+        if comps.is_empty() {
+            return Ok(cur);
+        }
+        let comp = &comps[0];
+        match cur {
+            plist::Value::Dictionary(dict) => {
+                if create && !dict.contains_key(comp) {
+                    dict.insert(comp.clone(), plist::Value::Dictionary(plist::Dictionary::new()));
+                }
+                let next = dict
+                    .get_mut(comp)
+                    .ok_or_else(|| format!("key {comp} not found"))?;
+                descend(next, &comps[1..], create)
+            }
+            plist::Value::Array(arr) => {
+                let idx: usize = comp.parse().map_err(|_| format!("bad array index {comp}"))?;
+                let next = arr.get_mut(idx).ok_or_else(|| format!("index {idx} out of range"))?;
+                descend(next, &comps[1..], create)
+            }
+            _ => Err(format!("cannot descend into non-container at {comp}")),
+        }
+    }
+    let target = descend(root, &comps[..comps.len() - 1], !replace)?;
+    let last = &comps[comps.len() - 1];
+    match target {
+        plist::Value::Dictionary(dict) => {
+            if replace && !dict.contains_key(last) {
+                return Err(format!("key {last} not found for -replace"));
+            }
+            dict.insert(last.clone(), new_value);
+            Ok(())
+        }
+        plist::Value::Array(arr) => {
+            let idx: usize = last.parse().map_err(|_| format!("bad array index {last}"))?;
+            if replace {
+                if idx >= arr.len() {
+                    return Err(format!("index {idx} out of range for -replace"));
+                }
+                arr[idx] = new_value;
+            } else if idx == arr.len() {
+                arr.push(new_value);
+            } else if idx < arr.len() {
+                arr.insert(idx, new_value);
+            } else {
+                return Err(format!("index {idx} out of range for -insert"));
+            }
+            Ok(())
+        }
+        _ => Err(format!("parent of {last} is not a container")),
+    }
+}
+
+fn plist_remove_at(root: &mut plist::Value, keypath: &str) -> Result<(), String> {
+    let comps: Vec<String> = keypath.split('.').map(|s| s.to_string()).collect();
+    fn descend<'a>(cur: &'a mut plist::Value, comps: &[String]) -> Result<&'a mut plist::Value, String> {
+        if comps.is_empty() {
+            return Ok(cur);
+        }
+        let comp = &comps[0];
+        match cur {
+            plist::Value::Dictionary(dict) => {
+                let next = dict.get_mut(comp).ok_or_else(|| format!("key {comp} not found"))?;
+                descend(next, &comps[1..])
+            }
+            plist::Value::Array(arr) => {
+                let idx: usize = comp.parse().map_err(|_| format!("bad array index {comp}"))?;
+                let next = arr.get_mut(idx).ok_or_else(|| format!("index {idx} out of range"))?;
+                descend(next, &comps[1..])
+            }
+            _ => Err(format!("cannot descend into non-container at {comp}")),
+        }
+    }
+    let target = descend(root, &comps[..comps.len() - 1])?;
+    let last = &comps[comps.len() - 1];
+    match target {
+        plist::Value::Dictionary(dict) => {
+            dict.remove(last).map(|_| ()).ok_or_else(|| format!("key {last} not found for -remove"))
+        }
+        plist::Value::Array(arr) => {
+            let idx: usize = last.parse().map_err(|_| format!("bad array index {last}"))?;
+            if idx >= arr.len() {
+                return Err(format!("index {idx} out of range for -remove"));
+            }
+            arr.remove(idx);
+            Ok(())
+        }
+        _ => Err(format!("parent of {last} is not a container")),
+    }
+}
+
 fn plutil_mode(argv: &[String]) -> ! {
     let mut convert: Option<String> = None;
     let mut output: Option<String> = None;
     let mut lint = false;
     let mut print = false;
     let mut input: Option<String> = None;
+    // -insert/-replace/-remove with a typed value.
+    let mut insert_key: Option<String> = None;
+    let mut replace_key: Option<String> = None;
+    let mut remove_key: Option<String> = None;
+    let mut typed_value: Option<plist::Value> = None;
+    let mut extract_key: Option<String> = None;
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -1045,8 +1486,66 @@ fn plutil_mode(argv: &[String]) -> ! {
                 print = true;
                 i += 1;
             }
-            "-v" | "-s" | "-e" => {
-                i += if argv[i] == "-e" { 2 } else { 1 };
+            "-insert" => {
+                insert_key = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "-replace" => {
+                replace_key = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "-remove" => {
+                remove_key = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "-e" => {
+                extract_key = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "-json" => {
+                let Some(s) = argv.get(i + 1) else { fail_plutil("-json needs a value") };
+                match parse_json_value(s) {
+                    Ok(v) => typed_value = Some(v),
+                    Err(e) => fail_plutil(&format!("-json: {e}")),
+                }
+                i += 2;
+            }
+            "-xml" => {
+                let Some(p) = argv.get(i + 1) else { fail_plutil("-xml needs a file") };
+                match std::fs::File::open(p).ok().and_then(|f| plist::Value::from_reader(std::io::BufReader::new(f)).ok()) {
+                    Some(v) => typed_value = Some(v),
+                    None => fail_plutil(&format!("-xml: cannot parse {p}")),
+                }
+                i += 2;
+            }
+            "-string" => {
+                typed_value = argv.get(i + 1).map(|s| plist::Value::String(s.clone()));
+                i += 2;
+            }
+            "-integer" => {
+                let s = argv.get(i + 1).cloned().unwrap_or_default();
+                typed_value = s.parse::<i64>().ok().map(|v| plist::Value::Integer(v.into()));
+                i += 2;
+            }
+            "-real" => {
+                let s = argv.get(i + 1).cloned().unwrap_or_default();
+                typed_value = s.parse::<f64>().ok().map(plist::Value::Real);
+                i += 2;
+            }
+            "-bool" => {
+                let s = argv.get(i + 1).cloned().unwrap_or_default();
+                typed_value = Some(plist::Value::Boolean(matches!(s.as_str(), "true" | "YES" | "yes" | "1")));
+                i += 2;
+            }
+            "-data" => {
+                // Base64 decode via plist's own data handling is not
+                // exposed; accept hex-free fallback: store raw bytes.
+                let s = argv.get(i + 1).cloned().unwrap_or_default();
+                typed_value = Some(plist::Value::Data(s.into_bytes()));
+                i += 2;
+            }
+            "-v" | "-s" => {
+                i += 1;
             }
             other => {
                 if other.starts_with('-') && other != "-" {
@@ -1087,13 +1586,58 @@ fn plutil_mode(argv: &[String]) -> ! {
             None => fail_plutil("lint needs a file"),
         }
     }
-    let value = match read_value(&input) {
+    let mut value = match read_value(&input) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("plutil: {e}");
             exit(1);
         }
     };
+    // Apply keypath mutations (-insert/-replace/-remove), as used by
+    // the Flutter tool's xcode_backend (e.g. inserting
+    // NSBonjourServices into the app Info.plist).
+    if let Some(key) = &insert_key {
+        let Some(new_value) = typed_value.take() else {
+            fail_plutil("-insert needs a typed value (-json/-string/...)");
+        };
+        if let Err(e) = plist_set_at(&mut value, key, new_value, false) {
+            fail_plutil(&e);
+        }
+    }
+    if let Some(key) = &replace_key {
+        let Some(new_value) = typed_value.take() else {
+            fail_plutil("-replace needs a typed value (-json/-string/...)");
+        };
+        if let Err(e) = plist_set_at(&mut value, key, new_value, true) {
+            fail_plutil(&e);
+        }
+    }
+    if let Some(key) = &remove_key {
+        if let Err(e) = plist_remove_at(&mut value, key) {
+            fail_plutil(&e);
+        }
+    }
+    // -e extraction: select the sub-value at the keypath for output.
+    if let Some(key) = &extract_key {
+        let comps: Vec<String> = key.split('.').map(|s| s.to_string()).collect();
+        fn get<'a>(cur: &'a plist::Value, comps: &[String]) -> Option<&'a plist::Value> {
+            if comps.is_empty() {
+                return Some(cur);
+            }
+            match cur {
+                plist::Value::Dictionary(dict) => dict.get(&comps[0]).and_then(|v| get(v, &comps[1..])),
+                plist::Value::Array(arr) => comps[0].parse::<usize>().ok().and_then(|i| arr.get(i)).and_then(|v| get(v, &comps[1..])),
+                _ => None,
+            }
+        }
+        match get(&value, &comps) {
+            Some(sub) => value = sub.clone(),
+            None => {
+                eprintln!("plutil shim: key {key} not found");
+                exit(1);
+            }
+        }
+    }
     if print {
         println!("{value:?}");
         exit(0);
@@ -1103,6 +1647,12 @@ fn plutil_mode(argv: &[String]) -> ! {
     let res = match fmt.as_str() {
         "xml1" => value.to_writer_xml(&mut bytes),
         "binary1" => value.to_writer_binary(&mut bytes),
+        "json" => {
+            let mut text = String::new();
+            plist_to_json(&value, &mut text);
+            bytes = text.into_bytes();
+            Ok(())
+        }
         other => {
             eprintln!("plutil shim: unsupported format {other}");
             exit(1);
@@ -1746,6 +2296,25 @@ fn placeholder_enabled(var: &str) -> bool {
     env::var(var).map(|v| v == "1").unwrap_or(false)
 }
 
+/// codesign placeholder: real Mach-O code signing is Phase 8 work.
+/// With XCBUILD_CODESIGN_PLACEHOLDER=1, accept signing/verifying
+/// invocations (e.g. the Flutter tool ad-hoc signing Flutter.framework
+/// with identity `-` during its assemble step) as no-ops so unsigned
+/// compile-check builds can complete. The output is NOT signed and
+/// will not run on a device until real signing exists; warn loudly.
+fn codesign_mode(argv: &[String]) -> ! {
+    if !placeholder_enabled("XCBUILD_CODESIGN_PLACEHOLDER") {
+        stub("codesign");
+    }
+    eprintln!(
+        "warning: codesign shim: PLACEHOLDER no-op for `codesign {}` (binary left unsigned; \
+         real signing is future work — set XCBUILD_CODESIGN_PLACEHOLDER=1 acknowledgement \
+         in build logs)",
+        argv.join(" ")
+    );
+    exit(0);
+}
+
 /// ibtool: real storyboard compilation produces a proprietary .nib,
 /// which is not implemented. With XCBUILD_IBTOOL_PLACEHOLDER=1, emit an
 /// empty placeholder .nib so unsigned compile-check builds can complete
@@ -1920,7 +2489,7 @@ fn main() {
         "swiftc" | "swift" => swift_mode(&argv),
         "actool" => actool_mode(&argv),
         "ibtool" => ibtool_mode(&argv),
-        "codesign" => stub(&name),
+        "codesign" => codesign_mode(&argv),
         _ => {
             eprintln!("toolchain-shim: unknown tool name '{name}' (invoke via a tool-named symlink)");
             exit(1);

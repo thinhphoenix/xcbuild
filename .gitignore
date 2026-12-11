@@ -25,4 +25,5 @@ password.properties
 
 # Rust extractor build output
 /tools/sdk-extract/target/
+/tools/toolchain-shim/target/
 

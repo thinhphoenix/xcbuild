@@ -17,46 +17,98 @@ specs through a shim `DEVELOPER_DIR`.
 HelloSwift, Capacitor, React Native, Flutter — unsigned, archives, exports a
 signed `.ipa`, and verifies signatures. Details: [`TODO.md`](TODO.md).
 
-## Quick install
+## Installation
 
-Linux / WSL2 (Arch recommended), one line:
+Two things are needed: (1) the `xcbuild` binaries + Linux toolchain shim
+(installed by the one-liners below), and (2) an Apple SDK, which you must
+download yourself — Apple does not allow redistributing Xcode. Everything
+runs in WSL2 (Arch Linux recommended); do all building inside the WSL
+filesystem, not on `/mnt/c`.
+
+### Linux / WSL2
+
+**1. Install system prerequisites** (only needed for the from-source
+fallback; the release tarball needs just `curl` + `tar`):
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja git clang lld llvm \
+  libpng libxml2 zlib pkgconf openssl ruby
+rustup default stable   # Rust: builds the shim + SDK extractor
+```
+
+**2. Install xcbuild:**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
 ```
 
-Downloads the release tarball when available, otherwise clones and builds
-from source. Installs to `~/.local/xcbuild` and links `xcbuild`,
-`xcodebuild`, and `xcrun` into `~/.local/bin`.
+This downloads the release tarball when available (otherwise it clones and
+builds from source), installs to `~/.local/xcbuild`, and links `xcbuild`,
+`xcodebuild`, and `xcrun` into `~/.local/bin`. Make sure `~/.local/bin` is
+on your `PATH` (the installer warns if it is not).
 
-Windows (PowerShell, via [Scoop](https://scoop.sh)):
+**3. Download Xcode and extract the SDK.** Sign in with your Apple ID at
+<https://developer.apple.com/download/all/> and download the pinned release
+(`Xcode_27.3_Release_Candidate.xip`, SHA-256
+`7307a3ab8971f034b243b66acec488dfa7d783c64338aed7f85bbd4236ee93b0` — verify
+with `sha256sum`). Then, inside WSL:
+
+```sh
+~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
+```
+
+(Or re-run the installer with `XCBUILD_XIP=/path/to/Xcode_*.xip` set and it
+does steps 3–4 for you.)
+
+**4. Assemble the shim devdir and activate it:**
+
+```sh
+bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
+  ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
+  ~/.local/xcbuild/bin/shim/toolchain-shim
+export DEVELOPER_DIR=~/.local/xcbuild-devdir   # add to ~/.bashrc to persist
+```
+
+**5. Verify the installation:**
+
+```sh
+xcbuild -version        # expect: Xcode 27.3 / Build version 27C47
+xcbuild -showsdks       # expect: iOS 27.3 -sdk iphoneos27.3 (among others)
+xcrun --show-sdk-path --sdk iphoneos
+```
+
+### Windows (Scoop + WSL)
+
+The Scoop package only installs a launcher; the real binaries live in WSL.
+
+**1. Install the Linux side first** — open your WSL distro (Arch) and run
+steps 1–4 above (the `curl | bash` one-liner, SDK extract, devdir assembly).
+
+**2. Install the Windows launcher** (PowerShell):
 
 ```powershell
 scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
 
-The Scoop package is a launcher that forwards to the Linux install inside
-WSL (Arch). Set `DEVELOPER_DIR` to your shim devdir (below); signing-related
-`XCBUILD_*` variables are forwarded automatically.
+**3. Point it at your shim devdir** (persist in your PowerShell profile):
 
-You still need your own copy of Xcode: download the pinned `.xip` with your
-Apple ID (pin + SHA-256 in [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)),
-extract it on Linux, and point `DEVELOPER_DIR` at the assembled shim devdir:
-
-```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
-bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
-  ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
-  ~/.local/xcbuild/bin/shim/toolchain-shim
-export DEVELOPER_DIR=~/.local/xcbuild-devdir
+```powershell
+$env:DEVELOPER_DIR = "/home/$env:USERNAME/.local/xcbuild-devdir"  # adjust to your WSL home
+xcbuild -version        # expect: Xcode 27.3 / Build version 27C47
+xcbuild -showsdks
 ```
 
-Or set `XCBUILD_XIP=<path>` before running the installer and it does both
-steps for you. Full from-scratch setup: [`docs/WSL-SETUP.md`](docs/WSL-SETUP.md).
+The launcher forwards `DEVELOPER_DIR` and the `XCBUILD_*` signing variables
+into WSL automatically. If your distro is not named `Arch`, set
+`XCBUILD_WSL_DISTRO=<name>` first. The manifest tracks `master.zip` (no
+pinned hash), so `scoop update xcbuild` always gets the latest commit.
 
 > Extracted Apple SDKs are under Apple's Xcode license (personal/research
 > use). Never redistribute SDKs, `.xip` files, certificates, provisioning
 > profiles, or passwords.
+
+Full from-scratch reference (including CocoaPods and the Flutter SDK):
+[`docs/WSL-SETUP.md`](docs/WSL-SETUP.md).
 
 ## Usage
 

@@ -9,6 +9,10 @@
         [
             "scoop\\xcbuild.cmd",
             "xcbuild"
+        ],
+        [
+            "scoop\\xcbuild.cmd",
+            "xcodebuild"
         ]
     ],
     "notes": [

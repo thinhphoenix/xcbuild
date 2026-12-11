@@ -83,7 +83,9 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
         return libutil::Options::Next<std::string>(&_findExecutable, args, it);
     } else if (arg == "-find-library") {
         return libutil::Options::Next<std::string>(&_findLibrary, args, it);
-    } else if (arg == "-version") {
+    } else if (arg == "-version" || arg == "-v") {
+        // -v accepted as a friendly alias for -version (real xcodebuild
+        // only documents -version; accepting -v matches what users type).
         return libutil::Options::Current<bool>(&_version, arg);
     } else if (arg == "-enableAddressSanitizer") {
         return libutil::Options::Next<bool>(&_enableAddressSanitizer, args, it);

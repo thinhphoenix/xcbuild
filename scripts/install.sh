@@ -51,6 +51,10 @@ install_from_source() {
     || { tail -n 20 "$TMP/cmake.log"; die "cmake configure failed"; }
   cmake --build "$src/build" -j"$(nproc)" > "$TMP/build.log" 2>&1 \
     || { tail -n 20 "$TMP/build.log"; die "xcbuild build failed"; }
+  if ! cargo --version >/dev/null 2>&1; then
+    log "no default Rust toolchain configured; running rustup default stable"
+    rustup default stable || die "rustup default stable failed (install Rust via https://rustup.rs)"
+  fi
   cargo build --release --manifest-path "$src/tools/toolchain-shim/Cargo.toml" \
     > "$TMP/cargo-shim.log" 2>&1 || { tail -n 20 "$TMP/cargo-shim.log"; die "toolchain-shim build failed"; }
   cargo build --release --manifest-path "$src/tools/sdk-extract/Cargo.toml" \

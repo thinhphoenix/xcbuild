@@ -9,6 +9,10 @@
 #ifndef __pbxproj_PBX_BuildPhase_h
 #define __pbxproj_PBX_BuildPhase_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <pbxproj/PBX/BuildFile.h>
 
 namespace pbxproj { namespace PBX {

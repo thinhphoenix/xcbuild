@@ -1,0 +1,17 @@
+[package]
+name = "sdk-extract"
+version = "0.1.0"
+edition = "2021"
+description = "Extract an Apple SDK tree (DEVELOPER_DIR layout) from an Xcode .xip installer on Linux"
+license = "BSD-3-Clause"
+
+[[bin]]
+name = "sdk-extract"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+xz2 = "0.1"
+
+[profile.release]
+opt-level = 2

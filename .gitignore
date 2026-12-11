@@ -5,4 +5,24 @@
 /build/
 /build-*/
 /project/
+DerivedData/
+*.xcarchive
+*.ipa
+
+# Apple SDK extraction artifacts (never commit; Apple license)
+*.xip
+*.dmg
+.sdk-extract-payload-*.cpio
+spike/
+devdir/
+developer-dir/
+
+# Signing material (local only, never commit)
+keychain/
+*.p12
+*.mobileprovision
+password.properties
+
+# Rust extractor build output
+/tools/sdk-extract/target/
 

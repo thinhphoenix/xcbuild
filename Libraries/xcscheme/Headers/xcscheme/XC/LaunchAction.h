@@ -9,6 +9,10 @@
 #ifndef __xcscheme_XC_LaunchAction_h
 #define __xcscheme_XC_LaunchAction_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <xcscheme/XC/Action.h>
 #include <xcscheme/XC/BuildableReference.h>
 #include <xcscheme/XC/LocationScenarioReference.h>

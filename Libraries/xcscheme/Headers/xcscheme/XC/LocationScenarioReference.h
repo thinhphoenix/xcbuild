@@ -9,6 +9,10 @@
 #ifndef __xcscheme_XC_LocationScenarioReference_h
 #define __xcscheme_XC_LocationScenarioReference_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <memory>
 #include <string>
 

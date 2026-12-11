@@ -1,0 +1,22 @@
+/**
+ Copyright (c) 2015-present, Facebook, Inc.
+ All rights reserved.
+
+ This source code is licensed under the BSD-style license found in the
+ LICENSE file in the root directory of this source tree.
+ */
+
+{
+    Type = ProductType;
+    Identifier = com.apple.product-type.bundle;
+    Name = Bundle;
+    DefaultTargetName = Bundle;
+    IsWrapper = YES;
+    HasInfoPlist = YES;
+    DefaultBuildProperties = {
+        EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+        WRAPPER_EXTENSION = bundle;
+        INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Bundles";
+        SKIP_INSTALL = YES;
+    };
+}

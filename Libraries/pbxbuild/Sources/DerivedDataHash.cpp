@@ -11,8 +11,12 @@
 #include <libutil/FSUtil.h>
 #include <libutil/md5.h>
 
+#include <cstdint>
+
 using pbxbuild::DerivedDataHash;
 using libutil::FSUtil;
+using std::uint64_t;
+using std::uint8_t;
 
 DerivedDataHash::
 DerivedDataHash(std::string const &name, std::string const &hash) :

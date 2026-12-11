@@ -9,6 +9,10 @@
 #ifndef __dependency_BinaryDependencyInfo_h
 #define __dependency_BinaryDependencyInfo_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <dependency/DependencyInfo.h>
 #include <dependency/DependencyInfoFormat.h>
 

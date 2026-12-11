@@ -10,6 +10,7 @@
 #define __libutil_Permissions_h
 
 #include <bitset>
+#include <cstdint>
 #include <limits>
 
 namespace libutil {
@@ -19,7 +20,7 @@ namespace libutil {
  */
 class Permissions {
 public:
-    using Base = uint8_t;
+    using Base = std::uint8_t;
 
 public:
     /*

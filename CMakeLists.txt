@@ -6,9 +6,8 @@
 # LICENSE file in the root directory of this source tree.
 #
 
+cmake_minimum_required(VERSION 3.5)
 project(xcbuild C CXX)
-
-cmake_minimum_required(VERSION 3.0)
 cmake_policy(SET CMP0054 NEW)
 
 set(BUILD_SHARED_LIBS True CACHE BOOL "Build shared libraries." FORCE)
@@ -91,7 +90,16 @@ endif ()
 include(CTest)
 
 if (BUILD_TESTING)
+  # Bundled googletest (1.8-era) declares cmake_minimum_required < 3.5,
+  # which CMake 4 rejects; allow it to configure with 3.5 policies.
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
   add_subdirectory(ThirdParty/googletest/googletest)
+  # The bundled googletest (1.8-era) trips -Wmaybe-uninitialized under
+  # modern GCC; demote that single warning for the third-party targets.
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(gtest PRIVATE -Wno-error=maybe-uninitialized)
+    target_compile_options(gtest_main PRIVATE -Wno-error=maybe-uninitialized)
+  endif()
 
   function (ADD_UNIT_GTEST LIBRARY NAME SOURCES)
     set(TARGET_NAME "test_${LIBRARY}_${NAME}")

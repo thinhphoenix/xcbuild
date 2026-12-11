@@ -9,6 +9,10 @@
 #ifndef __pbxbuild_Tool_AuxiliaryFile_h
 #define __pbxbuild_Tool_AuxiliaryFile_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <string>
 #include <vector>
 #include <ext/optional>

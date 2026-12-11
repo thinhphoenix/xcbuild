@@ -9,6 +9,10 @@
 #ifndef __pbxproj_PBX_Group_h
 #define __pbxproj_PBX_Group_h
 
+#include <cstdint>
+using std::uint32_t;
+using std::uint8_t;
+
 #include <pbxproj/PBX/BaseGroup.h>
 
 namespace pbxproj { namespace PBX {

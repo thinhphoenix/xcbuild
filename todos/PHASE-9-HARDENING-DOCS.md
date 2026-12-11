@@ -35,3 +35,16 @@ Goal: kxbuild-core equivalence proven by the acceptance matrix, reproducible fro
   placeholder status, thin-only codesign, no SPM, Flutter
   Debug-only/gen_snapshot; pinned versions incl. Xcode 27.3 RC
   SHA-256; upgrade procedure; Apple SDK license note).
+- Post-release regression fix (shim): one-shot stdin links such as
+  Expo's `xcrun --sdk macosx clang -x c - -dynamiclib` during
+  `pod install` failed three ways — `-` (stdin) not recognized as a
+  source, no default `-arch` in link translation, and
+  `triple_platform` emitting malformed platform `macos15.0`. Fixed in
+  the Rust shim (stdin sources compiled with inherited stdin, arm64 +
+  sysroot/SDKROOT-derived platform defaults, version-suffix
+  stripping), plus Rust unit tests (7 passing). All report repro
+  variants now produce valid Mach-O dylibs; acceptance `--clean` and
+  ctest stay green. Note: `xcrun --show-sdk-path` prints the
+  canonicalized SDK path (devdir `Platforms` is a symlink to the
+  extracted tree) rather than the literal `$DEVELOPER_DIR` prefix —
+  cosmetic, no functional impact found.

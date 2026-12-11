@@ -14,6 +14,7 @@
     IsWrapper = NO;
     DefaultBuildProperties = {
         EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+        EXECUTABLE_PATH = "$(EXECUTABLE_NAME)";
         SKIP_INSTALL = YES;
     };
 }

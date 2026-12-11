@@ -153,6 +153,18 @@ SortInvocations(std::vector<pbxbuild::Tool::Invocation> const &invocations)
 
     ext::optional<std::vector<pbxbuild::Tool::Invocation const *>> orderedInvocations = graph.ordered();
     if (!orderedInvocations) {
+        fprintf(stderr, "debug: invocation graph cycle; invocations:\n");
+        for (pbxbuild::Tool::Invocation const &invocation : invocations) {
+            fprintf(stderr, "  priority=%u outputs:", invocation.priority());
+            for (std::string const &output : invocation.outputs()) {
+                fprintf(stderr, " %s", output.c_str());
+            }
+            fprintf(stderr, " inputs:");
+            for (std::string const &input : invocation.inputs()) {
+                fprintf(stderr, " %s", input.c_str());
+            }
+            fprintf(stderr, "\n");
+        }
         return ext::nullopt;
     }
 

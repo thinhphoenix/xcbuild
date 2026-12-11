@@ -14,6 +14,7 @@
     IsWrapper = NO;
     DefaultBuildProperties = {
         EXECUTABLE_NAME = "lib$(PRODUCT_NAME).a";
+        EXECUTABLE_PATH = "$(EXECUTABLE_NAME)";
         WRAPPER_EXTENSION = a;
         SKIP_INSTALL = YES;
     };

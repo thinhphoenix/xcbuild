@@ -43,6 +43,7 @@ public:
         License,
         CheckFirstLaunch,
         ShowSDKs,
+        ShowDestinations,
         Find,
         ExportArchive,
         Localizations,

@@ -18,6 +18,49 @@ using xcdriver::ListAction;
 using xcdriver::Options;
 using libutil::Filesystem;
 
+namespace {
+
+std::string
+JsonEscape(std::string const &value)
+{
+    std::string out;
+    for (char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    char buffer[8];
+                    snprintf(buffer, sizeof(buffer), "\\u%04x", c);
+                    out += buffer;
+                } else {
+                    out += c;
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+void
+PrintJsonStringArray(std::string const &indent, std::string const &key, std::vector<std::string> const &values, bool trailingComma)
+{
+    printf("%s\"%s\" : [", indent.c_str(), key.c_str());
+    if (!values.empty()) {
+        printf("\n");
+        for (size_t i = 0; i < values.size(); i++) {
+            printf("%s  \"%s\"%s\n", indent.c_str(), JsonEscape(values[i]).c_str(), i + 1 < values.size() ? "," : "");
+        }
+        printf("%s", indent.c_str());
+    }
+    printf("]%s\n", trailingComma ? "," : "");
+}
+
+} // anonymous namespace
+
 ListAction::
 ListAction()
 {
@@ -59,6 +102,44 @@ Run(process::User const *user, process::Context const *processContext, Filesyste
         return (a->path() == b->path());
     });
     schemes.resize(std::distance(schemes.begin(), I));
+
+    std::vector<std::string> schemeNames;
+    for (auto const &scheme : schemes) {
+        schemeNames.push_back(scheme->name());
+    }
+
+    if (options.json()) {
+        if (context->workspace() != nullptr) {
+            xcworkspace::XC::Workspace::shared_ptr const &workspace = context->workspace();
+            printf("{\n");
+            printf("  \"workspace\" : {\n");
+            printf("    \"name\" : \"%s\",\n", JsonEscape(workspace->name()).c_str());
+            PrintJsonStringArray("    ", "schemes", schemeNames, false);
+            printf("  }\n");
+            printf("}\n");
+        } else if (context->project() != nullptr) {
+            pbxproj::PBX::Project::shared_ptr const &project = context->project();
+            std::vector<std::string> targetNames;
+            for (auto const &target : project->targets()) {
+                targetNames.push_back(target->name());
+            }
+            std::vector<std::string> configurationNames;
+            if (project->buildConfigurationList()) {
+                for (auto const &configuration : project->buildConfigurationList()->buildConfigurations()) {
+                    configurationNames.push_back(configuration->name());
+                }
+            }
+            printf("{\n");
+            printf("  \"project\" : {\n");
+            PrintJsonStringArray("    ", "configurations", configurationNames, true);
+            printf("    \"name\" : \"%s\",\n", JsonEscape(project->name()).c_str());
+            PrintJsonStringArray("    ", "schemes", schemeNames, true);
+            PrintJsonStringArray("    ", "targets", targetNames, false);
+            printf("  }\n");
+            printf("}\n");
+        }
+        return 0;
+    }
 
     if (context->workspace() != nullptr) {
         xcworkspace::XC::Workspace::shared_ptr const &workspace = context->workspace();

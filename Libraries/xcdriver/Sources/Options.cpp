@@ -75,6 +75,8 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
         return libutil::Options::Current<bool>(&_showSDKs, arg);
     } else if (arg == "-showBuildSettings") {
         return libutil::Options::Current<bool>(&_showBuildSettings, arg);
+    } else if (arg == "-showdestinations") {
+        return libutil::Options::Current<bool>(&_showDestinations, arg);
     } else if (arg == "-list") {
         return libutil::Options::Current<bool>(&_list, arg);
     } else if (arg == "-find" || arg == "-find-executable") {

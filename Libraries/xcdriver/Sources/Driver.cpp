@@ -15,6 +15,7 @@
 #include <xcdriver/HelpAction.h>
 #include <xcdriver/LicenseAction.h>
 #include <xcdriver/ListAction.h>
+#include <xcdriver/ShowDestinationsAction.h>
 #include <xcdriver/ShowSDKsAction.h>
 #include <xcdriver/ShowBuildSettingsAction.h>
 #include <xcdriver/UsageAction.h>
@@ -84,6 +85,9 @@ Run(process::User const *user, process::Context const *processContext, process::
             return 0;
         case Action::ShowSDKs:
             actionResult = ShowSDKsAction::Run(user, processContext, filesystem, options);
+            break;
+        case Action::ShowDestinations:
+            actionResult = ShowDestinationsAction::Run(user, processContext, filesystem, options);
             break;
         case Action::Find:
             actionResult = FindAction::Run(user, processContext, filesystem, options);

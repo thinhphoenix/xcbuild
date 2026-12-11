@@ -82,6 +82,11 @@ parse(plist::Dictionary const *dict)
     auto DSFU  = unpack.cast <plist::String> ("DocSetFeedURL");
     auto MSTV  = unpack.cast <plist::String> ("MinimumSupportedToolsVersion");
     auto SBTCs = unpack.cast <plist::Array> ("SupportedBuildToolComponents");
+    auto STs   = unpack.cast <plist::Dictionary> ("SupportedTargets");
+    auto VM    = unpack.cast <plist::Dictionary> ("VersionMap");
+    auto DO    = unpack.cast <plist::Dictionary> ("DebuggerOptions");
+    auto DV    = unpack.cast <plist::String> ("DefaultVariant");
+    auto Vs    = unpack.cast <plist::Array> ("Variants");
 
     /* Ignored: seems to be a typo. */
     (void)unpack.cast <plist::String> ("isBaseSDK");
@@ -194,6 +199,72 @@ parse(plist::Dictionary const *dict)
                 _supportedBuildToolComponents->push_back(SBTC->value());
             }
         }
+    }
+
+    // String-valued dictionary -> settings level (same shape as
+    // CustomProperties/DefaultProperties above).
+    auto dictionaryLevel = [](plist::Dictionary const *dict) {
+        std::vector<pbxsetting::Setting> settings;
+        for (size_t n = 0; n < dict->count(); n++) {
+            auto key = dict->key(n);
+            if (auto value = dict->value <plist::String> (key)) {
+                settings.push_back(pbxsetting::Setting::Parse(key, value->value()));
+            }
+        }
+        return pbxsetting::Level(settings);
+    };
+    auto stringMap = [](plist::Dictionary const *dict) {
+        std::map<std::string, std::string> result;
+        for (size_t n = 0; n < dict->count(); n++) {
+            auto key = dict->key(n);
+            if (auto value = dict->value <plist::String> (key)) {
+                result[key] = value->value();
+            }
+        }
+        return result;
+    };
+
+    if (STs != nullptr) {
+        std::map<std::string, pbxsetting::Level> supportedTargets;
+        for (size_t n = 0; n < STs->count(); n++) {
+            auto key = STs->key(n);
+            if (auto value = STs->value <plist::Dictionary> (key)) {
+                supportedTargets.emplace(key, dictionaryLevel(value));
+            }
+        }
+        _supportedTargets = supportedTargets;
+    }
+
+    if (VM != nullptr) {
+        _versionMap = stringMap(VM);
+    }
+
+    if (DO != nullptr) {
+        _debuggerOptions = stringMap(DO);
+    }
+
+    if (DV != nullptr) {
+        _defaultVariant = DV->value();
+    }
+
+    if (Vs != nullptr) {
+        std::vector<Variant> variants;
+        for (size_t n = 0; n < Vs->count(); n++) {
+            auto variant = Vs->value <plist::Dictionary> (n);
+            if (variant == nullptr) {
+                continue;
+            }
+            std::string name;
+            if (auto variantName = variant->value <plist::String> ("Name")) {
+                name = variantName->value();
+            }
+            pbxsetting::Level level{std::vector<pbxsetting::Setting>()};
+            if (auto buildSettings = variant->value <plist::Dictionary> ("BuildSettings")) {
+                level = dictionaryLevel(buildSettings);
+            }
+            variants.push_back(Variant(name, level));
+        }
+        _variants = variants;
     }
 
     return true;

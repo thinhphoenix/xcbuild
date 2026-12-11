@@ -48,3 +48,13 @@ Goal: kxbuild-core equivalence proven by the acceptance matrix, reproducible fro
   canonicalized SDK path (devdir `Platforms` is a symlink to the
   extracted tree) rather than the literal `$DEVELOPER_DIR` prefix —
   cosmetic, no functional impact found.
+- plist "unhandled key" noise fixed properly (option A): xcsdk now
+  parses the Xcode 27.3 keys it previously warned about and stores
+  them — Platform `FamilyDisplayName`/`FamilyPlatforms`, Target
+  `SupportedTargets` (per-target setting levels), `VersionMap`,
+  `DebuggerOptions`, `DefaultVariant`, `Variants` (name + build
+  settings level), Product `BuildID`/`iOSSupportVersion`, each with
+  a public getter. `xcrun --show-sdk-path` and `xcodebuild
+  -showsdks` go from 105 warning lines to 0; acceptance and ctest
+  stay green. Users saw these during `pod install` (Expo/RN) because
+  Podfile scripts invoke `xcodebuild`/`xcrun`.

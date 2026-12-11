@@ -13,6 +13,7 @@
 #include <xcsdk/SDK/PlatformVersion.h>
 #include <pbxsetting/Level.h>
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,6 +47,8 @@ private:
 private:
     ext::optional<std::string>       _familyIdentifier;
     ext::optional<std::string>       _familyName;
+    ext::optional<std::string>       _familyDisplayName;
+    ext::optional<std::map<std::string, std::string>> _familyPlatforms;
 
 private:
     ext::optional<pbxsetting::Level> _defaultProperties;
@@ -97,6 +100,10 @@ public:
     { return _familyIdentifier; }
     inline ext::optional<std::string> const familyName() const
     { return _familyName; }
+    inline ext::optional<std::string> const &familyDisplayName() const
+    { return _familyDisplayName; }
+    inline ext::optional<std::map<std::string, std::string>> const &familyPlatforms() const
+    { return _familyPlatforms; }
 
 public:
     inline ext::optional<pbxsetting::Level> const &defaultProperties() const

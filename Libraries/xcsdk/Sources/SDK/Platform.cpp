@@ -174,6 +174,8 @@ parse(plist::Dictionary const *dict)
     auto V   = unpack.cast <plist::String> ("Version");
     auto FI  = unpack.cast <plist::String> ("FamilyIdentifier");
     auto FN  = unpack.cast <plist::String> ("FamilyName");
+    auto FDN = unpack.cast <plist::String> ("FamilyDisplayName");
+    auto FPS = unpack.cast <plist::Dictionary> ("FamilyPlatforms");
     auto Ic  = unpack.cast <plist::String> ("Icon");
     auto DDS = unpack.cast <plist::Dictionary> ("DefaultDebuggerSettings");
     auto DP  = unpack.cast <plist::Dictionary> ("DefaultProperties");
@@ -231,6 +233,21 @@ parse(plist::Dictionary const *dict)
 
     if (FN != nullptr) {
         _familyName = FN->value();
+    }
+
+    if (FDN != nullptr) {
+        _familyDisplayName = FDN->value();
+    }
+
+    if (FPS != nullptr) {
+        std::map<std::string, std::string> familyPlatforms;
+        for (size_t n = 0; n < FPS->count(); n++) {
+            auto key = FPS->key(n);
+            if (auto value = FPS->value <plist::String> (key)) {
+                familyPlatforms[key] = value->value();
+            }
+        }
+        _familyPlatforms = familyPlatforms;
     }
 
     if (Ic != nullptr) {

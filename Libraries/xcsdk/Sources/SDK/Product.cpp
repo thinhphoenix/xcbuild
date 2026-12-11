@@ -32,6 +32,8 @@ parse(plist::Dictionary const *dict)
     auto PUVV = unpack.cast <plist::String> ("ProductUserVisibleVersion");
     auto PBV  = unpack.cast <plist::String> ("ProductBuildVersion");
     auto PC   = unpack.cast <plist::String> ("ProductCopyright");
+    auto BID  = unpack.cast <plist::String> ("BuildID");
+    auto ISV  = unpack.cast <plist::String> ("iOSSupportVersion");
 
     if (!unpack.complete(true)) {
         fprintf(stderr, "%s", unpack.errorText().c_str());
@@ -55,6 +57,14 @@ parse(plist::Dictionary const *dict)
 
     if (PC != nullptr) {
         _productCopyright = PC->value();
+    }
+
+    if (BID != nullptr) {
+        _buildID = BID->value();
+    }
+
+    if (ISV != nullptr) {
+        _iosSupportVersion = ISV->value();
     }
 
     return true;

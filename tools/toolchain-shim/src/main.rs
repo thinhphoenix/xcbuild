@@ -10,11 +10,13 @@
 //!   libtool                       -> llvm-ar (static) / ld64.lld -dylib
 //!   lipo/dsymutil/strip/nmedit/ranlib -> llvm-* passthrough
 //!   plutil / PlistBuddy           -> plist crate subset
-//!   actool/ibtool/codesign/swiftc -> loud stub (later phases)
+//!   swiftc/swift                  -> exec Linux swiftc 6.4.x with
+//!                                    -resource-dir derived from -sdk
+//!   actool/ibtool/codesign        -> loud stub (later phases)
 
 use std::env;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 /// Resolve a host tool by candidate names in /usr/sbin then /usr/bin.
@@ -279,6 +281,137 @@ fn translate_link(argv: &[String]) -> Vec<String> {
             out.push(ver);
         }
     }
+    // Apple's ld processes LC_LINKER_OPTION autolink entries in object
+    // files (Swift emits -lswiftCore, -framework UIKit, ... there);
+    // ld64.lld does not act on them. Scan input objects ourselves and
+    // append the autolinked libraries explicitly.
+    let mut syslibroot: Option<String> = None;
+    {
+        let mut i = 0;
+        while i + 1 < out.len() {
+            if out[i] == "-syslibroot" {
+                syslibroot = Some(out[i + 1].clone());
+                break;
+            }
+            i += 1;
+        }
+    }
+    let mut autolink: Vec<String> = Vec::new();
+    {
+        let mut inputs: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < out.len() {
+            if out[i] == "-o" {
+                i += 2;
+                continue;
+            }
+            let tok = &out[i];
+            if !tok.starts_with('-') && Path::new(tok).is_file() {
+                inputs.push(tok.clone());
+            }
+            i += 1;
+        }
+        let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for input in &inputs {
+            for group in macho_autolink_options(Path::new(input)) {
+                // Dedupe whole groups, not tokens: "-framework" legitimately
+                // repeats once per framework group.
+                let key = group.join("\0");
+                if !seen_groups.insert(key) {
+                    continue;
+                }
+                // Some autolinked frameworks exist only in the SDK dyld
+                // cache (header-only umbrellas like UIUtilities with no
+                // .tbd stub). Apple's ld resolves those via the cache;
+                // ld64.lld cannot, so drop such entries instead of
+                // failing the link — their symbols live in the umbrella
+                // system frameworks (e.g. UIKitCore).
+                if group.len() == 2 && group[0] == "-framework" {
+                    let name = &group[1];
+                    let mut dirs: Vec<PathBuf> = Vec::new();
+                    if let Some(root) = &syslibroot {
+                        for sub in ["Frameworks", "PrivateFrameworks", "SubFrameworks"] {
+                            dirs.push(Path::new(root).join("System/Library").join(sub));
+                        }
+                    }
+                    let mut i = 0;
+                    while i < out.len() {
+                        if out[i] == "-F" {
+                            if let Some(v) = out.get(i + 1) {
+                                dirs.push(PathBuf::from(v));
+                            }
+                            i += 1;
+                        } else if let Some(v) = out[i].strip_prefix("-F") {
+                            if !v.is_empty() {
+                                dirs.push(PathBuf::from(v));
+                            }
+                        }
+                        i += 1;
+                    }
+                    let found = dirs.iter().any(|d| {
+                        let fw = d.join(format!("{name}.framework"));
+                        fw.join(name).exists() || fw.join(format!("{name}.tbd")).exists()
+                    });
+                    if !found {
+                        if env::var_os("TOOLCHAIN_SHIM_DEBUG").is_some() {
+                            eprintln!("toolchain-shim: dropping autolink -framework {name} (no stub found; dyld-cache-only framework)");
+                        }
+                        continue;
+                    }
+                }
+                autolink.extend(group);
+            }
+        }
+    }
+    if autolink.iter().any(|t| t.starts_with("-lswift")) {
+        if let Some(root) = &syslibroot {
+            let swift_lib = format!("{root}/usr/lib/swift");
+            if Path::new(&swift_lib).is_dir() && !out.iter().any(|x| x == &swift_lib || x.ends_with("/usr/lib/swift")) {
+                out.push("-L".into());
+                out.push(swift_lib);
+            }
+            // Swift compatibility static libs live in the Xcode toolchain's
+            // per-platform swift dir, which Apple's ld searches implicitly.
+            let plat = root
+                .split('/')
+                .find(|c| c.ends_with(".platform"))
+                .map(|c| c.trim_end_matches(".platform").to_lowercase())
+                .unwrap_or_default();
+            if !plat.is_empty() {
+                for ancestor in Path::new(root).ancestors() {
+                    let cand = ancestor
+                        .join("Toolchains/XcodeDefault.xctoolchain/usr/lib/swift")
+                        .join(&plat);
+                    if cand.is_dir() {
+                        let cand_s = cand.to_string_lossy().to_string();
+                        if !out.iter().any(|x| x == &cand_s) {
+                            out.push("-L".into());
+                            out.push(cand_s);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Apple's ld also searches PrivateFrameworks/SubFrameworks under the
+    // syslibroot for -framework; ld64.lld only searches Frameworks.
+    if autolink.iter().any(|t| t == "-framework") {
+        if let Some(root) = &syslibroot {
+            for sub in ["PrivateFrameworks", "SubFrameworks"] {
+                let p = format!("{root}/System/Library/{sub}");
+                let already = out
+                    .iter()
+                    .any(|x| x == &p || x == &format!("-F{p}"));
+                if Path::new(&p).is_dir() && !already {
+                    out.push("-F".into());
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out.extend(autolink);
+
     // Apple's ld implicitly links libSystem for executable/dylib/bundle
     // links; ld64.lld does not. Add it unless relocatable or already present.
     let relocatable = out.iter().any(|x| x == "-r");
@@ -287,6 +420,65 @@ fn translate_link(argv: &[String]) -> Vec<String> {
         out.push("-lSystem".into());
     }
     out
+}
+
+/// Collect `LC_LINKER_OPTION` groups from a (thin, 64-bit) Mach-O object.
+/// Each group is one autolink entry (e.g. ["-framework", "UIKit"] or
+/// ["-lswiftCore"]); empty for non-Mach-O inputs.
+fn macho_autolink_options(path: &Path) -> Vec<Vec<String>> {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut data = Vec::new();
+    if f.read_to_end(&mut data).is_err() || data.len() < 32 {
+        return Vec::new();
+    }
+    // MH_MAGIC_64 (little-endian host objects from clang/swiftc)
+    if data[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Vec::new();
+    }
+    let u32le = |off: usize| -> u32 {
+        u32::from_le_bytes(data[off..off + 4].try_into().unwrap())
+    };
+    let ncmds = u32le(16) as usize;
+    let mut groups = Vec::new();
+    let mut off = 32usize; // sizeof mach_header_64
+    for _ in 0..ncmds {
+        if off + 8 > data.len() {
+            break;
+        }
+        let cmd = u32le(off);
+        let cmdsize = u32le(off + 4) as usize;
+        if cmdsize < 8 {
+            break;
+        }
+        if cmd == 0x2d && off + 12 <= data.len() {
+            // LC_LINKER_OPTION: u32 count, then count NUL-terminated strings
+            let count = u32le(off + 8) as usize;
+            let mut group = Vec::new();
+            let mut p = off + 12;
+            for _ in 0..count {
+                if p >= off + cmdsize || p >= data.len() {
+                    break;
+                }
+                let start = p;
+                while p < off + cmdsize && p < data.len() && data[p] != 0 {
+                    p += 1;
+                }
+                if let Ok(s) = std::str::from_utf8(&data[start..p]) {
+                    if !s.is_empty() {
+                        group.push(s.to_string());
+                    }
+                }
+                p += 1; // NUL
+            }
+            if !group.is_empty() {
+                groups.push(group);
+            }
+        }
+        off += cmdsize;
+    }
+    groups
 }
 
 fn ld_mode(argv: &[String]) -> ! {
@@ -673,6 +865,432 @@ fn delete_path(value: &mut plist::Value, keys: &[&str]) {
     }
 }
 
+// ---------- swiftc ----------
+
+fn resolve_swiftc() -> String {
+    if let Ok(p) = env::var("SWIFT_BIN") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(home) = env::var("HOME") {
+        candidates.push(format!(
+            "{home}/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin/swiftc"
+        ));
+        candidates.push(format!("{home}/.local/bin/swiftc"));
+    }
+    candidates.push("/home/builder/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin/swiftc".to_string());
+    candidates.push("/usr/sbin/swiftc".to_string());
+    candidates.push("/usr/bin/swiftc".to_string());
+    for c in candidates {
+        if Path::new(&c).exists() {
+            return c;
+        }
+    }
+    "swiftc".to_string()
+}
+
+fn swift_mode(argv: &[String]) -> ! {
+    let mut out: Vec<String> = argv.to_vec();
+
+    // Derive the resource dir from -sdk <DEVELOPER_DIR>/Platforms/<P>.platform/
+    // Developer/SDKs/<Name>.sdk: the Linux swiftc frontend only finds the
+    // Apple SwiftShims/stdlib modules when its resource dir points at the
+    // extracted Xcode toolchain's usr/lib/swift (same trick as setting
+    // SWIFT_RESOURCE_DIR in the platform manifest).
+    let has_resource_dir = out
+        .iter()
+        .any(|a| a == "-resource-dir" || a.starts_with("-resource-dir="));
+    if !has_resource_dir {
+        let mut sdk: Option<String> = None;
+        let mut i = 0;
+        while i + 1 < out.len() {
+            if out[i] == "-sdk" {
+                sdk = Some(out[i + 1].clone());
+                break;
+            }
+            i += 1;
+        }
+        // also handle -sdk=<path> spelling
+        if sdk.is_none() {
+            for a in &out {
+                if let Some(v) = a.strip_prefix("-sdk=") {
+                    sdk = Some(v.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(sdk) = sdk {
+            // SDK layout: <DEVELOPER_DIR>/Platforms/<P>.platform/Developer/
+            // SDKs/<Name>.sdk — walk ancestors to find the one that has
+            // Toolchains/XcodeDefault.xctoolchain/usr/lib/swift under it.
+            let p = Path::new(&sdk);
+            for ancestor in p.ancestors() {
+                let res = ancestor.join("Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
+                if res.exists() {
+                    out.insert(0, "-resource-dir".to_string());
+                    out.insert(1, res.to_string_lossy().to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    // Modern swiftc drivers reject `-swift-version 5.0` (valid language
+    // modes are 4, 4.2, 5, 6): normalize X.0 -> -language-mode X.
+    {
+        let mut j = 0;
+        while j + 1 < out.len() {
+            if out[j] == "-swift-version" {
+                if let Some(m) = out[j + 1].strip_suffix(".0") {
+                    let mode = m.to_string();
+                    out[j] = "-language-mode".to_string();
+                    out[j + 1] = mode;
+                }
+            }
+            j += 1;
+        }
+        for a in out.iter_mut() {
+            if let Some(v) = a.strip_prefix("-swift-version=") {
+                if let Some(m) = v.strip_suffix(".0") {
+                    *a = format!("-language-mode={m}");
+                }
+            }
+        }
+    }
+
+    // Whole-module fallback for the open-source Swift per-file link bug
+    // (undefined ...vpfi symbols); opt-in via environment, like kxbuild's
+    // KXBUILD_SWIFT_WHOLE_MODULE=all.
+    if env::var("XCBUILD_SWIFT_WHOLE_MODULE").map(|v| v == "all").unwrap_or(false) {
+        out.push("-whole-module-optimization".to_string());
+    }
+
+    exec(&resolve_swiftc(), &out);
+}
+
+// ---------- ditto (copy subset) ----------
+
+fn ditto_copy_entry(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        let target = std::fs::read_link(src).map_err(|e| format!("readlink {}: {e}", src.display()))?;
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        let _ = std::fs::remove_file(dst);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, dst).map_err(|e| format!("symlink {}: {e}", dst.display()))?;
+        #[cfg(windows)]
+        {
+            if target.is_dir() {
+                std::os::windows::fs::symlink_dir(&target, dst)
+            } else {
+                std::os::windows::fs::symlink_file(&target, dst)
+            }
+            .map_err(|e| format!("symlink {}: {e}", dst.display()))?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            return Err("symlinks unsupported on this platform".to_string());
+        }
+        return Ok(());
+    }
+    if ft.is_dir() {
+        std::fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
+        let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+        while let Some((s, d)) = stack.pop() {
+            for ent in std::fs::read_dir(&s).map_err(|e| format!("readdir {}: {e}", s.display()))? {
+                let ent = ent.map_err(|e| e.to_string())?;
+                let sp = ent.path();
+                let dp = d.join(ent.file_name());
+                let eft = ent.file_type().map_err(|e| e.to_string())?;
+                if eft.is_dir() {
+                    std::fs::create_dir_all(&dp).map_err(|e| format!("mkdir {}: {e}", dp.display()))?;
+                    stack.push((sp, dp));
+                } else {
+                    ditto_copy_entry(&sp, &dp)?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    std::fs::copy(src, dst).map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+    Ok(())
+}
+
+fn ditto_mode(argv: &[String]) -> ! {
+    let mut keep_parent = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "-rsrc" | "--rsrc" => i += 1,
+            "--keepParent" => {
+                keep_parent = true;
+                i += 1;
+            }
+            "-c" | "-x" => {
+                eprintln!("ditto shim: archive mode ({}) not implemented", argv[i]);
+                exit(1);
+            }
+            other if other.starts_with('-') => {
+                eprintln!("ditto shim: unsupported flag {other}");
+                exit(1);
+            }
+            other => {
+                positional.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    if positional.len() != 2 {
+        eprintln!("ditto shim: expected <source> <dest>");
+        exit(1);
+    }
+    let src = Path::new(&positional[0]);
+    let mut dst = Path::new(&positional[1]).to_path_buf();
+    let meta = std::fs::symlink_metadata(src);
+    match meta {
+        Ok(m) if m.is_dir() && keep_parent => {
+            if let Some(name) = src.file_name() {
+                dst.push(name);
+            }
+        }
+        Ok(m) if m.is_file() && dst.is_dir() => {
+            if let Some(name) = src.file_name() {
+                dst.push(name);
+            }
+        }
+        _ => {}
+    }
+    match ditto_copy_entry(src, &dst) {
+        Ok(()) => exit(0),
+        Err(e) => {
+            eprintln!("ditto: {e}");
+            exit(1);
+        }
+    }
+}
+
+// ---------- swift-stdlib-tool (subset) ----------
+
+fn macho_dylib_names(path: &Path) -> Vec<String> {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut data = Vec::new();
+    if f.read_to_end(&mut data).is_err() || data.len() < 32 {
+        return Vec::new();
+    }
+    if data[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Vec::new(); // thin 64-bit little-endian only
+    }
+    let u32le = |off: usize| u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+    let ncmds = u32le(16) as usize;
+    let mut names = Vec::new();
+    let mut off = 32usize;
+    for _ in 0..ncmds {
+        if off + 8 > data.len() {
+            break;
+        }
+        let cmd = u32le(off);
+        let cmdsize = u32le(off + 4) as usize;
+        if cmdsize < 8 {
+            break;
+        }
+        // LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB
+        if (cmd == 0xc || cmd == 0x8000_0018 || cmd == 0x1f) && off + 12 <= data.len() {
+            let name_off = u32le(off + 8) as usize;
+            let start = off + name_off;
+            if start < data.len() {
+                let mut end = start;
+                while end < off + cmdsize && end < data.len() && data[end] != 0 {
+                    end += 1;
+                }
+                if let Ok(s) = std::str::from_utf8(&data[start..end]) {
+                    names.push(s.to_string());
+                }
+            }
+        }
+        off += cmdsize;
+    }
+    names
+}
+
+fn swift_stdlib_tool_mode(argv: &[String]) -> ! {
+    let mut scan_executables: Vec<String> = Vec::new();
+    let mut scan_folders: Vec<String> = Vec::new();
+    let mut source_libraries: Option<String> = None;
+    let mut toolchains: Vec<String> = Vec::new();
+    let mut destination: Option<String> = None;
+    let mut resource_destination: Option<String> = None;
+    let mut resource_libraries: Vec<String> = Vec::new();
+    let mut platform = "iphoneos".to_string();
+    let mut verbose = false;
+
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--copy" => i += 1,
+            "--verbose" => {
+                verbose = true;
+                i += 1;
+            }
+            "--scan-executable" => {
+                if let Some(v) = argv.get(i + 1) {
+                    scan_executables.push(v.clone());
+                }
+                i += 2;
+            }
+            "--scan-folder" => {
+                i += 1;
+                while i < argv.len() && !argv[i].starts_with('-') {
+                    scan_folders.push(argv[i].clone());
+                    i += 1;
+                }
+            }
+            "--platform" => {
+                if let Some(v) = argv.get(i + 1) {
+                    platform = v.clone();
+                }
+                i += 2;
+            }
+            "--source-libraries" => {
+                source_libraries = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--toolchain" => {
+                i += 1;
+                while i < argv.len() && !argv[i].starts_with('-') {
+                    toolchains.push(argv[i].clone());
+                    i += 1;
+                }
+            }
+            "--destination" => {
+                destination = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--resource-destination" => {
+                resource_destination = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--resource-library" => {
+                i += 1;
+                while i < argv.len() && !argv[i].starts_with('-') {
+                    resource_libraries.push(argv[i].clone());
+                    i += 1;
+                }
+            }
+            "--strip-bitcode" => i += 1,
+            other => {
+                eprintln!("swift-stdlib-tool shim: unsupported argument {other}");
+                exit(1);
+            }
+        }
+    }
+
+    for folder in &scan_folders {
+        if let Ok(rd) = std::fs::read_dir(folder) {
+            for ent in rd.flatten() {
+                if ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    scan_executables.push(ent.path().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    let mut needed: Vec<String> = Vec::new();
+    for exe in &scan_executables {
+        for name in macho_dylib_names(Path::new(exe)) {
+            let base = name.rsplit('/').next().unwrap_or(&name).to_string();
+            if base.starts_with("libswift") && base.ends_with(".dylib") && !needed.contains(&base) {
+                needed.push(base);
+            }
+        }
+    }
+
+    let find_lib = |lib: &str| -> Option<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(src) = &source_libraries {
+            roots.push(PathBuf::from(src));
+        }
+        for tc in &toolchains {
+            let base = Path::new(tc);
+            for sub in [
+                format!("usr/lib/swift-5.5/{platform}"),
+                format!("usr/lib/swift-5.0/{platform}"),
+                format!("usr/lib/swift/{platform}"),
+                "usr/lib/swift".to_string(),
+            ] {
+                roots.push(base.join(sub));
+            }
+        }
+        for r in roots {
+            let p = r.join(lib);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        None
+    };
+
+    let Some(dest) = destination else {
+        eprintln!("swift-stdlib-tool shim: missing --destination");
+        exit(1);
+    };
+    if let Err(e) = std::fs::create_dir_all(&dest) {
+        eprintln!("swift-stdlib-tool: mkdir {dest}: {e}");
+        exit(1);
+    }
+    for lib in &needed {
+        match find_lib(lib) {
+            Some(srcp) => {
+                let dst = Path::new(&dest).join(lib);
+                match std::fs::copy(&srcp, &dst) {
+                    Ok(_) => {
+                        if verbose {
+                            println!("swift-stdlib-tool: copied {lib}");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("swift-stdlib-tool: copy {lib}: {e}");
+                        exit(1);
+                    }
+                }
+            }
+            None => eprintln!("swift-stdlib-tool shim: warning: {lib} not found in toolchain swift dirs (skipped)"),
+        }
+    }
+
+    if let Some(rdest) = &resource_destination {
+        if !resource_libraries.is_empty() {
+            if let Err(e) = std::fs::create_dir_all(rdest) {
+                eprintln!("swift-stdlib-tool: mkdir {rdest}: {e}");
+                exit(1);
+            }
+            for lib in &resource_libraries {
+                match find_lib(lib) {
+                    Some(srcp) => {
+                        let dst = Path::new(rdest).join(lib);
+                        if let Err(e) = std::fs::copy(&srcp, &dst) {
+                            eprintln!("swift-stdlib-tool: copy {lib}: {e}");
+                            exit(1);
+                        }
+                    }
+                    None => eprintln!("swift-stdlib-tool shim: warning: resource {lib} not found (skipped)"),
+                }
+            }
+        }
+    }
+    exit(0);
+}
+
 // ---------- dispatch ----------
 
 fn stub(name: &str) -> ! {
@@ -692,9 +1310,12 @@ fn main() {
         "strip" => exec(&resolve(&["llvm-strip"]), &argv),
         "nmedit" => exec(&resolve(&["llvm-nmedit"]), &argv),
         "ranlib" => exec(&resolve(&["llvm-ranlib"]), &argv),
+        "ditto" => ditto_mode(&argv),
+        "swift-stdlib-tool" => swift_stdlib_tool_mode(&argv),
         "plutil" => plutil_mode(&argv),
         "PlistBuddy" => plistbuddy_mode(&argv),
-        "actool" | "ibtool" | "codesign" | "swiftc" | "swift" => stub(&name),
+        "swiftc" | "swift" => swift_mode(&argv),
+        "actool" | "ibtool" | "codesign" => stub(&name),
         _ => {
             eprintln!("toolchain-shim: unknown tool name '{name}' (invoke via a tool-named symlink)");
             exit(1);

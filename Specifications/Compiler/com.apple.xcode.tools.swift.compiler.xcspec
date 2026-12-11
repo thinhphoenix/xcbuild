@@ -28,6 +28,14 @@
             DefaultValue = "swiftc";
         },
         {
+            Name = "SWIFT_VERSION";
+            Type = String;
+            CommandLineArgs = (
+                "-swift-version",
+                "$(value)",
+            );
+        },
+        {
             Name = "SWIFT_LIBRARIES_ONLY";
             Type = Boolean;
             DefaultValue = NO;

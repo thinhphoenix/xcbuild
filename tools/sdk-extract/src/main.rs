@@ -24,13 +24,57 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
 fn fail(msg: impl std::fmt::Display) -> ! {
     eprintln!("error: {msg}");
     exit(1);
+}
+
+// Platform-specific symlink/mode helpers. The Unix implementation lives
+// in platform.rs and is only compiled on Unix targets, so
+// `std::os::unix` never appears in code checked for Windows.
+#[cfg(unix)]
+mod platform;
+
+#[cfg(windows)]
+mod platform {
+    use std::io;
+    use std::path::Path;
+
+    pub fn make_symlink(target: &str, link: &Path) -> io::Result<()> {
+        let target_path = Path::new(target);
+        let resolved = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            link.parent()
+                .map(|p| p.join(target_path))
+                .unwrap_or_else(|| target_path.to_path_buf())
+        };
+        if resolved.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    }
+
+    pub fn set_file_mode(_path: &Path, _mode: u32) {}
+}
+
+#[cfg(not(any(unix, windows)))]
+mod platform {
+    use std::io;
+    use std::path::Path;
+
+    pub fn make_symlink(_target: &str, _link: &Path) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlinks unsupported on this platform",
+        ))
+    }
+
+    pub fn set_file_mode(_path: &Path, _mode: u32) {}
 }
 
 fn read_exact(r: &mut impl Read, buf: &mut [u8], what: &str) -> Result<(), String> {
@@ -401,7 +445,7 @@ fn main() {
             let mut target = vec![0u8; carrier.size as usize];
             payload.read_exact(&mut target).unwrap_or_else(|e| fail(e));
             let _ = fs::remove_file(&out_path);
-            symlink(String::from_utf8_lossy(&target).to_string(), &out_path)
+            platform::make_symlink(&String::from_utf8_lossy(&target), &out_path)
                 .unwrap_or_else(|e| fail(format!("symlink {}: {e}", out_path.display())));
             links += 1;
             continue;
@@ -428,7 +472,7 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("create {}: {e}", out_path.display())));
         io::copy(&mut rest, &mut dst).unwrap_or_else(|e| fail(e));
         drop(dst);
-        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(ent.mode & 0o7777));
+        platform::set_file_mode(&out_path, ent.mode & 0o7777);
         if ent.nlink > 1 {
             materialized.insert(key, out_path.clone());
         }

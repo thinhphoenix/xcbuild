@@ -116,6 +116,14 @@ resolve(
     scriptEnvironment.insertFront(ScriptInputOutputLevel(inputFiles, outputFiles, true), false);
     std::unordered_map<std::string, std::string> environmentVariables = scriptEnvironment.computeValues(pbxsetting::Condition::Empty());
 
+    /* Xcode exports TOOLCHAIN_DIR to script phases; it is not a build setting. */
+    {
+        std::vector<std::string> toolchainDirs = pbxsetting::Type::ParseList(environment.resolve("EFFECTIVE_TOOLCHAINS_DIRS"));
+        if (!toolchainDirs.empty() && environmentVariables.find("TOOLCHAIN_DIR") == environmentVariables.end()) {
+            environmentVariables["TOOLCHAIN_DIR"] = toolchainDirs.front();
+        }
+    }
+
     Tool::Invocation invocation;
     invocation.executable() = Tool::Invocation::Executable::External("/bin/sh");
     invocation.arguments() = { "-c", Escape::Shell(scriptFilePath) };
@@ -179,6 +187,14 @@ resolve(
      */
     ruleEnvironment.insertFront(ScriptInputOutputLevel({ inputAbsolutePath }, outputFiles, false), false);
     std::unordered_map<std::string, std::string> environmentVariables = ruleEnvironment.computeValues(pbxsetting::Condition::Empty());
+
+    /* See above: export TOOLCHAIN_DIR to build-rule scripts too. */
+    {
+        std::vector<std::string> toolchainDirs = pbxsetting::Type::ParseList(environment.resolve("EFFECTIVE_TOOLCHAINS_DIRS"));
+        if (!toolchainDirs.empty() && environmentVariables.find("TOOLCHAIN_DIR") == environmentVariables.end()) {
+            environmentVariables["TOOLCHAIN_DIR"] = toolchainDirs.front();
+        }
+    }
 
     Tool::Invocation invocation;
     invocation.executable() = Tool::Invocation::Executable::External("/bin/sh");

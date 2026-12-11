@@ -15,6 +15,7 @@
     DefaultBuildProperties = {
         EXECUTABLE_NAME = "$(PRODUCT_NAME)";
         EXECUTABLE_PATH = "$(EXECUTABLE_NAME)";
+        MACH_O_TYPE = mh_execute;
         SKIP_INSTALL = YES;
     };
 }

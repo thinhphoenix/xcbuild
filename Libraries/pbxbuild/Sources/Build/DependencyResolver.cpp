@@ -8,6 +8,7 @@
 
 #include <pbxbuild/Build/DependencyResolver.h>
 #include <pbxbuild/Target/Environment.h>
+#include <libutil/FSUtil.h>
 
 #define DEPENDENCY_RESOLVER_LOGGING 0
 
@@ -109,9 +110,20 @@ AddImplicitDependencies(DependenciesContext const &context, pbxproj::PBX::Target
                 case pbxproj::PBX::GroupItem::Type::FileReference: {
                     /* A implicit dependency referencing the product of another target through a filesystem path. */
                     pbxproj::PBX::FileReference::shared_ptr fileReference = std::static_pointer_cast<pbxproj::PBX::FileReference>(file->fileRef());
-                    std::string name = fileReference->name();
+                    /* Referencing projects may set only `path` (e.g.
+                     * CocoaPods' Pods_App.framework), leaving name empty. */
+                    std::vector<std::string> candidateNames = {
+                        fileReference->name(),
+                        libutil::FSUtil::GetBaseName(fileReference->path()),
+                    };
 
-                    auto it = context.productNameToTarget->find(name);
+                    decltype(context.productNameToTarget->begin()) it = context.productNameToTarget->end();
+                    for (std::string const &candidate : candidateNames) {
+                        it = context.productNameToTarget->find(candidate);
+                        if (it != context.productNameToTarget->end()) {
+                            break;
+                        }
+                    }
                     if (it != context.productNameToTarget->end()) {
                         pbxproj::PBX::Target::shared_ptr dependentTarget = it->second;
                         dependencies.insert(dependentTarget);
@@ -230,12 +242,26 @@ BuildProductPathsToTargets(WorkspaceContext const &workspaceContext)
             pbxproj::PBX::FileReference::shared_ptr const &productReference = nativeTarget->productReference();
 
             if (productReference != nullptr) {
-                /* Use the product name because we can't resolve the path yet. */
-                std::string productName = productReference->name();
+                /*
+                 * Index by every plausible lookup key: the product
+                 * reference's name (often a display name like "Pods-App"
+                 * that differs from the file name), the basename of its
+                 * path ("Pods_App.framework", which is what referencing
+                 * projects use), and the target name itself.
+                 */
+                std::vector<std::string> keys = {
+                    productReference->name(),
+                    libutil::FSUtil::GetBaseName(productReference->path()),
+                    target->name(),
+                };
+                for (std::string const &key : keys) {
+                    if (!key.empty()) {
+                        productNameToTarget.insert({ key, nativeTarget });
+                    }
+                }
 #if DEPENDENCY_RESOLVER_LOGGING
-                fprintf(stderr, "debug: product output: %s %s => %s\n", target->blueprintIdentifier().c_str(), target->name().c_str(), productName.c_str());
+                fprintf(stderr, "debug: product output: %s %s => %s\n", target->blueprintIdentifier().c_str(), target->name().c_str(), productReference->name().c_str());
 #endif
-                productNameToTarget.insert({ productName, nativeTarget });
             }
         }
     }

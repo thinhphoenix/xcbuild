@@ -131,6 +131,92 @@ fn is_link_invocation(argv: &[String]) -> bool {
     argv.iter().any(|a| a == "-o")
 }
 
+/// Undefined (external) symbol names from a thin 64-bit Mach-O object.
+fn macho_undefined_symbols(path: &Path) -> Vec<String> {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut data = Vec::new();
+    if f.read_to_end(&mut data).is_err() || data.len() < 32 {
+        return Vec::new();
+    }
+    if data[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Vec::new();
+    }
+    let u32le = |off: usize| -> u32 { u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) };
+    let ncmds = u32le(16) as usize;
+    let mut names = Vec::new();
+    let mut off = 32usize;
+    for _ in 0..ncmds {
+        if off + 8 > data.len() {
+            break;
+        }
+        let cmd = u32le(off);
+        let cmdsize = u32le(off + 4) as usize;
+        if cmdsize < 24 || cmd != 0x2 {
+            // LC_SYMTAB
+            off += cmdsize;
+            continue;
+        }
+        let symoff = u32le(off + 8) as usize;
+        let nsyms = u32le(off + 12) as usize;
+        let stroff = u32le(off + 16) as usize;
+        let strsize = u32le(off + 20) as usize;
+        for i in 0..nsyms {
+            let e = symoff + i * 16; // nlist_64
+            if e + 16 > data.len() {
+                break;
+            }
+            let n_strx = u32le(e) as usize;
+            let n_type = data[e + 4];
+            let is_undef = (n_type & 0x0e) == 0x00; // N_UNDF
+            let is_ext = (n_type & 0x01) != 0; // N_EXT
+            if is_undef && is_ext && n_strx > 0 && n_strx < strsize {
+                let start = stroff + n_strx;
+                let mut end = start;
+                while end < stroff + strsize && end < data.len() && data[end] != 0 {
+                    end += 1;
+                }
+                if let Ok(s) = std::str::from_utf8(&data[start..end]) {
+                    names.push(s.to_string());
+                }
+            }
+        }
+        break; // only first LC_SYMTAB
+    }
+    names
+}
+
+/// Apple's dyld provides __isPlatformVersionAtLeast at runtime, but no SDK
+/// stub library exports it, so ld64.lld reports it undefined. Compile a
+/// tiny stub object (answers "yes" to version checks) when an input
+/// object references it.
+fn platform_version_stub(arch: &str, platform: &str, version: &str) -> Option<PathBuf> {
+    let dir = env::temp_dir().join(format!("toolchain-shim-stub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let src = dir.join("isPlatformVersionAtLeast.c");
+    let obj = dir.join("isPlatformVersionAtLeast.o");
+    std::fs::write(
+        &src,
+        "#include <stdbool.h>\n__attribute__((visibility(\"default\"))) bool __isPlatformVersionAtLeast(int platform, ...) { (void)platform; return true; }\n",
+    )
+    .ok()?;
+    let target = format!("{arch}-apple-{platform}{version}");
+    let status = Command::new(clang_program(false))
+        .arg(format!("--target={target}"))
+        .arg("-c")
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .ok()?;
+    if status.success() {
+        Some(obj)
+    } else {
+        None
+    }
+}
+
 // ---------- link translation (clang-style args -> ld64.lld args) ----------
 
 fn translate_link(argv: &[String]) -> Vec<String> {
@@ -201,6 +287,12 @@ fn translate_link(argv: &[String]) -> Vec<String> {
                 }
             }
             _ => {
+                // ld64.lld spells this -dylib; Apple's ld accepts -dynamiclib.
+                if a == "-dynamiclib" {
+                    out.push("-dylib".into());
+                    i += 1;
+                    continue;
+                }
                 if let Some(v) = a.strip_prefix("--target=") {
                     if platform_version.is_none() {
                         platform_version = triple_platform(v).map(|(p, ver)| (p.to_string(), ver.to_string()));
@@ -320,6 +412,17 @@ fn translate_link(argv: &[String]) -> Vec<String> {
                 if !seen_groups.insert(key) {
                     continue;
                 }
+                // SwiftUICore is a private framework whose .tbd restricts
+                // allowable clients to Apple frameworks (SwiftUI, UIKit...);
+                // ld64.lld enforces that, Apple's ld resolves it via the
+                // SwiftUI re-export instead. Drop the direct autolink;
+                // symbols resolve through -framework SwiftUI.
+                if group.len() == 2 && group[0] == "-framework" && group[1] == "SwiftUICore" {
+                    if env::var_os("TOOLCHAIN_SHIM_DEBUG").is_some() {
+                        eprintln!("toolchain-shim: dropping autolink -framework SwiftUICore (restricted client list; resolves via SwiftUI)");
+                    }
+                    continue;
+                }
                 // Some autolinked frameworks exist only in the SDK dyld
                 // cache (header-only umbrellas like UIUtilities with no
                 // .tbd stub). Apple's ld resolves those via the cache;
@@ -411,6 +514,43 @@ fn translate_link(argv: &[String]) -> Vec<String> {
         }
     }
     out.extend(autolink);
+
+    // Provide __isPlatformVersionAtLeast ourselves when inputs reference
+    // it (dyld supplies it on Apple platforms; no stub library exports it).
+    {
+        let mut needs_stub = false;
+        let mut i = 0;
+        while i < out.len() {
+            if out[i] == "-o" {
+                i += 2;
+                continue;
+            }
+            let tok = &out[i];
+            if !tok.starts_with('-') && Path::new(tok).is_file() {
+                for sym in macho_undefined_symbols(Path::new(tok)) {
+                    if sym == "__isPlatformVersionAtLeast" || sym == "___isPlatformVersionAtLeast" {
+                        needs_stub = true;
+                    }
+                }
+            }
+            i += 1;
+        }
+        if needs_stub {
+            let arch = out
+                .windows(2)
+                .find(|w| w[0] == "-arch")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "arm64".to_string());
+            let (plat, ver) = out
+                .windows(3)
+                .find(|w| w[0] == "-platform_version")
+                .map(|w| (w[1].clone(), w[2].clone()))
+                .unwrap_or_else(|| ("ios".to_string(), "12.0".to_string()));
+            if let Some(stub) = platform_version_stub(&arch, &plat, &ver) {
+                out.push(stub.to_string_lossy().to_string());
+            }
+        }
+    }
 
     // Apple's ld implicitly links libSystem for executable/dylib/bundle
     // links; ld64.lld does not. Add it unless relocatable or already present.
@@ -555,6 +695,12 @@ fn libtool_mode(argv: &[String]) -> ! {
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
+        // Joined forms: -L<dir>, -F<dir>, -l<lib>
+        if (a.starts_with("-L") || a.starts_with("-F")) && a.len() > 2 {
+            extra_ld.push(a.clone());
+            i += 1;
+            continue;
+        }
         match a.as_str() {
             "-o" => {
                 output = argv.get(i + 1).cloned();
@@ -567,6 +713,30 @@ fn libtool_mode(argv: &[String]) -> ! {
             }
             "-arch_only" => {
                 arch_only = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "-filelist" => {
+                let Some(list_path) = argv.get(i + 1) else {
+                    eprintln!("libtool shim: -filelist missing argument");
+                    exit(1);
+                };
+                match std::fs::read_to_string(list_path) {
+                    Ok(content) => {
+                        for line in content.lines() {
+                            let line = line.trim().trim_matches('"');
+                            if !line.is_empty() {
+                                inputs.push(line.to_string());
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("libtool shim: cannot read filelist {list_path}: {e}");
+                        exit(1);
+                    }
+                }
+                i += 2;
+            }
+            "-syslibroot" => {
                 i += 2;
             }
             "-install_name" => {
@@ -937,14 +1107,24 @@ fn swift_mode(argv: &[String]) -> ! {
         }
     }
 
-    // Modern swiftc drivers reject `-swift-version 5.0` (valid language
-    // modes are 4, 4.2, 5, 6): normalize X.0 -> -language-mode X.
+    // Modern swiftc drivers reject `-swift-version 5.0`/`5.1` (valid
+    // language modes are 4, 4.2, 5, 6): normalize X.Y (Y != 2, or X != 4)
+    // to -language-mode X.
+    fn language_mode(v: &str) -> Option<String> {
+        let mut parts = v.splitn(2, '.');
+        let major: u32 = parts.next()?.parse().ok()?;
+        let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+        if major == 4 && minor == 2 {
+            Some("4.2".to_string())
+        } else {
+            Some(major.to_string())
+        }
+    }
     {
         let mut j = 0;
         while j + 1 < out.len() {
             if out[j] == "-swift-version" {
-                if let Some(m) = out[j + 1].strip_suffix(".0") {
-                    let mode = m.to_string();
+                if let Some(mode) = language_mode(&out[j + 1].clone()) {
                     out[j] = "-language-mode".to_string();
                     out[j + 1] = mode;
                 }
@@ -953,7 +1133,7 @@ fn swift_mode(argv: &[String]) -> ! {
         }
         for a in out.iter_mut() {
             if let Some(v) = a.strip_prefix("-swift-version=") {
-                if let Some(m) = v.strip_suffix(".0") {
+                if let Some(m) = language_mode(v) {
                     *a = format!("-language-mode={m}");
                 }
             }
@@ -1298,6 +1478,165 @@ fn stub(name: &str) -> ! {
     exit(1);
 }
 
+fn placeholder_enabled(var: &str) -> bool {
+    env::var(var).map(|v| v == "1").unwrap_or(false)
+}
+
+/// ibtool: real storyboard compilation produces a proprietary .nib,
+/// which is not implemented. With XCBUILD_IBTOOL_PLACEHOLDER=1, emit an
+/// empty placeholder .nib so unsigned compile-check builds can complete
+/// (the resulting app will not render storyboard UI).
+fn ibtool_mode(argv: &[String]) -> ! {
+    if !placeholder_enabled("XCBUILD_IBTOOL_PLACEHOLDER") {
+        stub("ibtool");
+    }
+    let mut compilation_dir: Option<String> = None;
+    let mut link_dir: Option<String> = None;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--compilation-directory" => {
+                compilation_dir = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--link" => {
+                link_dir = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--output-format" | "--minimum-deployment-target" => i += 2,
+            "--errors" | "--warnings" | "--notices" => i += 2,
+            other if other.starts_with('-') => i += 1,
+            other => {
+                inputs.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    // Link mode: copy compiled .storyboardc bundles into the link dir.
+    if let Some(dest) = &link_dir {
+        if let Err(e) = std::fs::create_dir_all(dest) {
+            eprintln!("ibtool shim: mkdir {dest}: {e}");
+            exit(1);
+        }
+        for input in &inputs {
+            let src = Path::new(input);
+            let Some(base) = src.file_name() else { continue };
+            let out = Path::new(dest).join(base);
+            if out == src {
+                continue;
+            }
+            if let Err(e) = ditto_copy_entry(src, &out) {
+                eprintln!("ibtool shim: link {input}: {e}");
+                exit(1);
+            }
+        }
+        exit(0);
+    }
+
+    let Some(dir) = compilation_dir else {
+        eprintln!("ibtool shim: missing --compilation-directory");
+        exit(1);
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("ibtool shim: mkdir {dir}: {e}");
+        exit(1);
+    }
+    // Empty binary plist as placeholder .nib payload.
+    let mut bytes: Vec<u8> = Vec::new();
+    let _ = plist::Value::Dictionary(Default::default()).to_writer_binary(&mut bytes);
+    for input in &inputs {
+        let base = Path::new(input)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let out = Path::new(&dir).join(format!("{base}.nib"));
+        if let Err(e) = std::fs::write(&out, &bytes) {
+            eprintln!("ibtool shim: write {}: {e}", out.display());
+            exit(1);
+        }
+        // Also create the .storyboardc bundle layout (nib + Info.plist)
+        // that the link step and resources phase expect.
+        let bundle = Path::new(&dir).join(format!("{base}.storyboardc"));
+        if let Err(e) = std::fs::create_dir_all(&bundle) {
+            eprintln!("ibtool shim: mkdir {}: {e}", bundle.display());
+            exit(1);
+        }
+        let _ = std::fs::write(bundle.join(format!("{base}.nib")), &bytes);
+        let _ = std::fs::write(bundle.join("Info.plist"), &bytes);
+        eprintln!(
+            "warning: ibtool shim: PLACEHOLDER nib written for {input} (storyboard not compiled; \
+             set XCBUILD_IBTOOL_PLACEHOLDER=1 acknowledgement in build logs — UI from this \
+             storyboard will be blank until a real ibtool exists)"
+        );
+    }
+    exit(0);
+}
+
+/// actool: real asset catalog compilation produces a proprietary .car,
+/// which is not implemented. With XCBUILD_ACTOOL_PLACEHOLDER=1, emit an
+/// empty placeholder Assets.car (plus empty dependency-info / partial
+/// info-plist outputs when requested) so unsigned builds can complete
+/// (app icon/assets will be missing at runtime).
+fn actool_mode(argv: &[String]) -> ! {
+    if !placeholder_enabled("XCBUILD_ACTOOL_PLACEHOLDER") {
+        stub("actool");
+    }
+    let mut compile_dir: Option<String> = None;
+    let mut dependency_info: Option<String> = None;
+    let mut partial_plist: Option<String> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--compile" => {
+                compile_dir = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--export-dependency-info" => {
+                dependency_info = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--output-partial-info-plist" => {
+                partial_plist = argv.get(i + 1).cloned();
+                i += 2;
+            }
+            "--app-icon" | "--accent-color" | "--output-format" | "--platform" | "--minimum-deployment-target" | "--target-device" => {
+                i += 2;
+            }
+            "--compress-pngs" => i += 1,
+            other if other.starts_with('-') => i += 1,
+            _ => i += 1,
+        }
+    }
+    let Some(dir) = compile_dir else {
+        eprintln!("actool shim: missing --compile");
+        exit(1);
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("actool shim: mkdir {dir}: {e}");
+        exit(1);
+    }
+    let car = Path::new(&dir).join("Assets.car");
+    if let Err(e) = std::fs::write(&car, b"") {
+        eprintln!("actool shim: write {}: {e}", car.display());
+        exit(1);
+    }
+    eprintln!(
+        "warning: actool shim: PLACEHOLDER Assets.car written (asset catalog not compiled; \
+         icons/assets will be missing until a real actool exists)"
+    );
+    if let Some(p) = &dependency_info {
+        let _ = std::fs::write(p, b"");
+    }
+    if let Some(p) = &partial_plist {
+        let mut bytes: Vec<u8> = Vec::new();
+        let _ = plist::Value::Dictionary(Default::default()).to_writer_binary(&mut bytes);
+        let _ = std::fs::write(p, &bytes);
+    }
+    exit(0);
+}
+
 fn main() {
     let name = tool_name();
     let argv = args();
@@ -1315,7 +1654,9 @@ fn main() {
         "plutil" => plutil_mode(&argv),
         "PlistBuddy" => plistbuddy_mode(&argv),
         "swiftc" | "swift" => swift_mode(&argv),
-        "actool" | "ibtool" | "codesign" => stub(&name),
+        "actool" => actool_mode(&argv),
+        "ibtool" => ibtool_mode(&argv),
+        "codesign" => stub(&name),
         _ => {
             eprintln!("toolchain-shim: unknown tool name '{name}' (invoke via a tool-named symlink)");
             exit(1);

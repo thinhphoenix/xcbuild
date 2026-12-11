@@ -1,0 +1,16 @@
+[package]
+name = "toolchain-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Linux shim toolchain presenting Apple build tools (clang/ld/libtool/plutil/...) for xcbuild on Linux"
+license = "BSD-3-Clause"
+
+[[bin]]
+name = "toolchain-shim"
+path = "src/main.rs"
+
+[dependencies]
+plist = "1"
+
+[profile.release]
+opt-level = 2

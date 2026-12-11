@@ -15,6 +15,10 @@
     HasInfoPlist = YES;
     DefaultBuildProperties = {
         EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+        EXECUTABLE_PATH = "$(FULL_PRODUCT_NAME)/$(EXECUTABLE_NAME)";
+        FRAMEWORKS_FOLDER_PATH = "$(FULL_PRODUCT_NAME)/Frameworks";
+        INFOPLIST_PATH = "$(FULL_PRODUCT_NAME)/Info.plist";
+        WRAPPER_NAME = "$(FULL_PRODUCT_NAME)";
         WRAPPER_EXTENSION = bundle;
         INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Bundles";
         SKIP_INSTALL = YES;

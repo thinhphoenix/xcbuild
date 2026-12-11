@@ -5,6 +5,21 @@
     "license": "BSD-3-Clause",
     "url": "https://github.com/thinhphoenix/xcbuild/archive/refs/heads/master.zip",
     "extract_dir": "xcbuild-master",
+    "installer": {
+        "script": [
+            "$distro = if ($env:XCBUILD_WSL_DISTRO) { $env:XCBUILD_WSL_DISTRO } else { 'Arch' }",
+            "try {",
+            "    $wslHome = (wsl -d $distro -- bash -lc 'echo $HOME').Trim()",
+            "    if ($wslHome) {",
+            "        $devdir = \"$wslHome/.local/xcbuild-devdir\"",
+            "        [Environment]::SetEnvironmentVariable('DEVELOPER_DIR', $devdir, 'User')",
+            "        Write-Host \"xcbuild: DEVELOPER_DIR=$devdir set as user environment variable (open a new terminal to pick it up)\"",
+            "    }",
+            "} catch {",
+            "    Write-Host 'xcbuild: WARN could not detect WSL home; set DEVELOPER_DIR manually (see README)'",
+            "}"
+        ]
+    },
     "bin": [
         [
             "scoop\\xcbuild.cmd",
@@ -15,8 +30,9 @@
         "One-time Linux-side install inside WSL (Arch):",
         "  wsl -d Arch",
         "  curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash",
-        "Then set DEVELOPER_DIR to your shim devdir (see docs/WSL-SETUP.md",
-        "in the repo) and run `xcbuild` from PowerShell/cmd as usual.",
+        "The installer sets the DEVELOPER_DIR user env var automatically",
+        "(detected WSL home + ~/.local/xcbuild-devdir); open a new terminal",
+        "after installing, then run `xcbuild` from PowerShell/cmd as usual.",
         "Override the distro with XCBUILD_WSL_DISTRO."
     ]
 }

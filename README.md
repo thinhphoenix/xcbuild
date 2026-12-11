@@ -44,8 +44,10 @@ curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts
 
 This downloads the release tarball when available (otherwise it clones and
 builds from source), installs to `~/.local/xcbuild`, and links `xcbuild`,
-`xcodebuild`, and `xcrun` into `~/.local/bin`. Make sure `~/.local/bin` is
-on your `PATH` (the installer warns if it is not).
+`xcodebuild`, and `xcrun` into `~/.local/bin`. It also writes the `PATH`
+entry (and `DEVELOPER_DIR`, once the devdir exists) into your
+`~/.bashrc`/`~/.zshrc` automatically — open a new terminal afterwards
+(skip with `XCBUILD_NO_RC=1`).
 
 **3. Download Xcode and extract the SDK.** Sign in with your Apple ID at
 <https://developer.apple.com/download/all/> and download the pinned release
@@ -66,7 +68,16 @@ does steps 3–4 for you.)
 bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
   ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
   ~/.local/xcbuild/bin/shim/toolchain-shim
-export DEVELOPER_DIR=~/.local/xcbuild-devdir   # add to ~/.bashrc to persist
+```
+
+Then re-run the installer once (or source the rc block it manages) so
+`DEVELOPER_DIR` lands in your shell rc — or just export it manually for the
+current terminal (the installer-managed block is marked
+`# >>> xcbuild >>>`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+export DEVELOPER_DIR=~/.local/xcbuild-devdir
 ```
 
 **5. Verify the installation:**
@@ -90,13 +101,18 @@ steps 1–4 above (the `curl | bash` one-liner, SDK extract, devdir assembly).
 scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
 
-**3. Point it at your shim devdir** (persist in your PowerShell profile):
+**3. Verify** — the installer already set the `DEVELOPER_DIR` *user*
+environment variable (detected WSL home + `/.local/xcbuild-devdir`), so
+open a **new** PowerShell terminal and run:
 
 ```powershell
-$env:DEVELOPER_DIR = "/home/$env:USERNAME/.local/xcbuild-devdir"  # adjust to your WSL home
 xcbuild -version        # expect: Xcode 27.3 / Build version 27C47
 xcbuild -showsdks
 ```
+
+(If your devdir lives elsewhere, set it once with
+`$env:DEVELOPER_DIR = "/your/wsl/home/.local/xcbuild-devdir"` in your
+PowerShell profile — the launcher forwards it into WSL.)
 
 The launcher forwards `DEVELOPER_DIR` and the `XCBUILD_*` signing variables
 into WSL automatically. If your distro is not named `Arch`, set

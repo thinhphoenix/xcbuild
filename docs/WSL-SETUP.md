@@ -5,6 +5,38 @@ the acceptance matrix (`scripts/acceptance.sh`). Everything happens
 inside the WSL filesystem — building from `/mnt/c` is slow and breaks
 symlink behavior.
 
+## Quick install (curl / scoop)
+
+Linux/WSL, one line (downloads the release tarball when available,
+otherwise clones and builds from source; needs git/cmake/ninja/
+clang/cargo for the fallback path):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+```
+
+Installs to `~/.local/xcbuild` and links `xcbuild`/`xcodebuild`/`xcrun`
+into `~/.local/bin`. Set `XCBUILD_XIP=/path/to/Xcode_*.xip` to also
+extract your SDK and assemble the shim devdir in one go. You still
+need your own Apple ID download of the pinned `.xip` (see below) —
+SDKs cannot be redistributed.
+
+Windows (PowerShell, via [Scoop](https://scoop.sh)):
+
+```powershell
+scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
+```
+
+The scoop package is a launcher: `xcbuild` on Windows forwards into
+WSL (Arch) to the Linux install from the curl step above. Forwarded
+env vars: `DEVELOPER_DIR`, `XCBUILD_CODESIGN_*`,
+`XCBUILD_PROVISIONING_PROFILE`, `XCBUILD_*_PLACEHOLDER`; distro
+override via `XCBUILD_WSL_DISTRO`. The manifest tracks `master.zip`
+(no pinned hash), so reinstall/update picks up the latest commit.
+
+The manual path below remains the reference for what the installer
+does.
+
 ## 1. System packages
 
 ```sh

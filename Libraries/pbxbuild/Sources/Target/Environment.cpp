@@ -156,7 +156,7 @@ SDKSpecificationDomains(xcsdk::SDK::Target::shared_ptr const &sdk)
 }
 
 static pbxsetting::Level
-PlatformArchitecturesLevel(pbxspec::Manager::shared_ptr const &specManager, std::vector<std::string> const &specDomains)
+PlatformArchitecturesLevel(pbxspec::Manager::shared_ptr const &specManager, std::vector<std::string> const &specDomains, std::string const &platformName)
 {
     std::vector<pbxsetting::Setting> architectureSettings;
     std::vector<std::string> platformArchitectures;
@@ -171,6 +171,41 @@ PlatformArchitecturesLevel(pbxspec::Manager::shared_ptr const &specManager, std:
             if (std::find(platformArchitectures.begin(), platformArchitectures.end(), architecture->identifier()) == platformArchitectures.end()) {
                 platformArchitectures.push_back(architecture->identifier());
             }
+        }
+    }
+
+    /*
+     * Modern Xcode no longer ships Architecture specs as files (they are
+     * compiled into DevToolsCore), so specDomains may yield none and
+     * ARCHS/VALID_ARCHS would resolve empty (no compile/link invocations
+     * are generated at all). Fall back to per-platform defaults in that
+     * case; real Architecture specs, when present, still win above
+     * because projects/settings can override these defaults.
+     */
+    if (architectures.empty()) {
+        struct ArchDefaults {
+            const char *standard;
+            const char *standard64;
+            std::vector<std::string> valid;
+        };
+        std::map<std::string, ArchDefaults> const defaults = {
+            { "iphoneos",         { "arm64",     "arm64 arm64e", { "arm64", "arm64e" } } },
+            { "iphonesimulator",  { "arm64",     "arm64 x86_64", { "arm64", "x86_64" } } },
+            { "macosx",           { "arm64 x86_64", "arm64 x86_64", { "arm64", "x86_64" } } },
+            { "appletvos",        { "arm64",     "arm64",        { "arm64" } } },
+            { "appletvsimulator", { "arm64",     "arm64 x86_64", { "arm64", "x86_64" } } },
+            { "watchos",          { "arm64_32",  "arm64",        { "arm64_32", "arm64" } } },
+            { "watchsimulator",   { "arm64",     "arm64 x86_64", { "arm64", "x86_64" } } },
+            { "xros",             { "arm64",     "arm64",        { "arm64" } } },
+            { "xrsimulator",      { "arm64",     "arm64",        { "arm64" } } },
+            { "driverkit",        { "arm64 x86_64", "arm64 x86_64", { "arm64", "x86_64" } } },
+        };
+        auto it = defaults.find(platformName);
+        if (it != defaults.end()) {
+            platformArchitectures = it->second.valid;
+            architectureSettings.push_back(pbxsetting::Setting::Create("ARCHS_STANDARD", it->second.standard));
+            architectureSettings.push_back(pbxsetting::Setting::Create("ARCHS_STANDARD_64_BIT", it->second.standard64));
+            architectureSettings.push_back(pbxsetting::Setting::Create("ARCHS_STANDARD_32_64_BIT", it->second.standard64));
         }
     }
 
@@ -412,7 +447,7 @@ Create(Build::Environment const &buildEnvironment, Build::Context const &buildCo
     if (sdk->platform()->defaultProperties()) {
         environment.insertFront(*sdk->platform()->defaultProperties(), false);
     }
-    environment.insertFront(PlatformArchitecturesLevel(buildEnvironment.specManager(), specDomains), false);
+    environment.insertFront(PlatformArchitecturesLevel(buildEnvironment.specManager(), specDomains, sdk->platform()->name()), false);
     if (sdk->defaultProperties()) {
         environment.insertFront(*sdk->defaultProperties(), false);
     }

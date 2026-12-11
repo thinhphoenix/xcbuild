@@ -2979,17 +2979,6 @@ fn sign_macho_file(path: &Path, opts: &SignOptions, material: Option<&SigningMat
     Ok(())
 }
 
-struct VerifiedInfo {
-    ident: String,
-    team: String,
-    flags: u32,
-    cdhash: String,
-    adhoc: bool,
-    has_cms: bool,
-    n_code_slots: usize,
-    code_limit: u64,
-}
-
 fn der_total_length(data: &[u8]) -> Option<usize> {
     if data.len() < 2 || data[0] != 0x30 {
         return None;
@@ -3055,7 +3044,7 @@ fn parse_superblob(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
     Ok(out)
 }
 
-fn verify_macho_file(path: &Path, display: bool) -> Result<VerifiedInfo, String> {
+fn verify_macho_file(path: &Path, display: bool) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let info = parse_macho(&data)?;
     let Some((sig_off, sig_size)) = info.code_signature else {
@@ -3143,16 +3132,7 @@ fn verify_macho_file(path: &Path, display: bool) -> Result<VerifiedInfo, String>
         }
         println!("CDHash={cdhash}");
     }
-    Ok(VerifiedInfo {
-        ident,
-        team: team.clone(),
-        flags,
-        cdhash,
-        adhoc,
-        has_cms: cms.is_some(),
-        n_code_slots: n_code,
-        code_limit,
-    })
+    Ok(())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -3394,7 +3374,7 @@ fn codesign_mode(argv: &[String]) -> ! {
             i += 1;
             continue;
         }
-        let mut take_value = |name: &str, argv: &[String], i: &mut usize| -> String {
+        let take_value = |name: &str, argv: &[String], i: &mut usize| -> String {
             match argv.get(*i + 1) {
                 Some(v) => {
                     *i += 2;

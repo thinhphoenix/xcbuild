@@ -124,6 +124,8 @@ Determine(Options const &options)
         return CheckFirstLaunch;
     } else if (options.showSDKs()) {
         return ShowSDKs;
+    } else if (options.showDestinations()) {
+        return ShowDestinations;
     } else if (options.findLibrary() || options.findExecutable()) {
         return Find;
     } else if (options.exportArchive()) {

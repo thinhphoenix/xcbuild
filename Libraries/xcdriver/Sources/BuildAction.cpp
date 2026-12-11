@@ -18,8 +18,17 @@
 #include <libutil/Base.h>
 #include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
+#include <plist/Array.h>
+#include <plist/Date.h>
+#include <plist/Dictionary.h>
+#include <plist/Integer.h>
+#include <plist/String.h>
+#include <plist/Format/Any.h>
+#include <plist/Format/XML.h>
 #include <process/Context.h>
 #include <process/User.h>
+
+#include <ctime>
 
 #if !_WIN32
 #include <unistd.h>
@@ -116,7 +125,7 @@ VerifySupportedOptions(Options const &options)
     }
 
     for (std::string const &action : options.actions()) {
-        if (action != "build" && action != "clean") {
+        if (action != "build" && action != "clean" && action != "archive") {
             fprintf(stderr, "warning: non-build action %s not implemented\n", action.c_str());
         }
     }
@@ -183,6 +192,137 @@ PerformClean(process::User const *user, process::Context const *processContext, 
     }
 
     printf("** CLEAN SUCCEEDED **\n");
+    return true;
+}
+
+/*
+ * Implements the `archive` action: after a successful build, copies the
+ * built application from DerivedData into an .xcarchive bundle
+ * (<archive>.xcarchive/Products/Applications/<App>.app) and writes the
+ * archive Info.plist, matching the layout -exportArchive consumes.
+ * The build itself uses the default DerivedData location (the
+ * -derivedDataPath override for builds is not wired through the
+ * executor yet; `clean` honors it).
+ */
+static bool
+PerformArchive(process::User const *user, Filesystem *filesystem, Options const &options, process::Context const *processContext)
+{
+    std::string const &workingDirectory = processContext->currentDirectory();
+
+    std::string given;
+    if (options.workspace()) {
+        given = *options.workspace();
+    } else if (options.project()) {
+        given = *options.project();
+    } else {
+        std::vector<std::string> candidates;
+        filesystem->readDirectory(workingDirectory, false, [&](std::string const &filename) -> bool {
+            std::string extension = libutil::FSUtil::GetFileExtension(filename);
+            if (extension == "xcodeproj" || extension == "xcworkspace") {
+                candidates.push_back(filename);
+            }
+            return true;
+        });
+        if (candidates.size() != 1) {
+            fprintf(stderr, "error: %s project or workspace found in %s\n", candidates.empty() ? "no" : "multiple", workingDirectory.c_str());
+            return false;
+        }
+        given = candidates.front();
+    }
+
+    std::string absolute = libutil::FSUtil::ResolveRelativePath(given, workingDirectory);
+    std::string resolved = filesystem->resolvePath(absolute);
+    if (!resolved.empty()) {
+        absolute = resolved;
+    }
+
+    ext::optional<std::string> home = user->userHomeDirectory();
+    if (!home) {
+        fprintf(stderr, "error: couldn't find user home directory\n");
+        return false;
+    }
+    std::string derivedDataDir = *home + "/Library/Developer/Xcode/DerivedData/" + pbxbuild::DerivedDataHash::Create(absolute).derivedDataHash();
+    std::string productsDir = derivedDataDir + "/Build/Products";
+
+    std::vector<std::string> appPaths;
+    filesystem->readDirectory(productsDir, false, [&](std::string const &configDir) -> bool {
+        filesystem->readDirectory(productsDir + "/" + configDir, false, [&](std::string const &product) -> bool {
+            if (libutil::FSUtil::GetFileExtension(product) == "app") {
+                appPaths.push_back(productsDir + "/" + configDir + "/" + product);
+            }
+            return true;
+        });
+        return true;
+    });
+    if (appPaths.empty()) {
+        fprintf(stderr, "error: no application product found in '%s' to archive\n", productsDir.c_str());
+        return false;
+    }
+    if (appPaths.size() > 1) {
+        std::sort(appPaths.begin(), appPaths.end());
+        fprintf(stderr, "warning: multiple application products found; archiving '%s'\n", appPaths.front().c_str());
+    }
+    std::string appPath = appPaths.front();
+    std::string appName = libutil::FSUtil::GetBaseName(appPath);
+
+    std::string archivePath;
+    if (options.archivePath()) {
+        archivePath = libutil::FSUtil::ResolveRelativePath(*options.archivePath(), workingDirectory);
+    } else {
+        std::string schemeName = options.scheme().value_or("Archive");
+        archivePath = *home + "/Library/Developer/Xcode/Archives/" + schemeName + ".xcarchive";
+    }
+    if (libutil::FSUtil::GetFileExtension(archivePath) != "xcarchive") {
+        archivePath += ".xcarchive";
+    }
+
+    std::string applicationsDir = archivePath + "/Products/Applications";
+    if (!filesystem->createDirectory(applicationsDir, true) || !filesystem->copyDirectory(appPath, applicationsDir + "/" + appName, true)) {
+        fprintf(stderr, "error: unable to copy application into archive '%s'\n", archivePath.c_str());
+        return false;
+    }
+
+    /* Archive Info.plist describing the archived application. */
+    std::string bundleId;
+    std::string shortVersion;
+    {
+        std::vector<uint8_t> contents;
+        if (filesystem->read(&contents, appPath + "/Info.plist")) {
+            auto parsed = plist::Format::Any::Deserialize(contents);
+            if (auto *dict = plist::CastTo<plist::Dictionary>(parsed.first.get())) {
+                if (auto *v = dict->value<plist::String>("CFBundleIdentifier")) {
+                    bundleId = v->value();
+                }
+                if (auto *v = dict->value<plist::String>("CFBundleShortVersionString")) {
+                    shortVersion = v->value();
+                }
+            }
+        }
+    }
+    auto properties = plist::Dictionary::New();
+    properties->set("ApplicationPath", plist::String::New("Applications/" + appName));
+    auto architectures = plist::Array::New();
+    architectures->append(plist::String::New("arm64"));
+    properties->set("Architectures", std::move(architectures));
+    properties->set("CFBundleIdentifier", plist::String::New(bundleId));
+    properties->set("CFBundleShortVersionString", plist::String::New(shortVersion));
+    properties->set("SigningIdentity", plist::String::New(""));
+    properties->set("Team", plist::String::New(""));
+
+    auto root = plist::Dictionary::New();
+    root->set("ApplicationProperties", std::move(properties));
+    root->set("ArchiveVersion", plist::Integer::New(2));
+    root->set("CreationDate", plist::Date::New(static_cast<uint64_t>(std::time(nullptr) - 978307200)));
+    root->set("Name", plist::String::New(options.scheme().value_or(appName)));
+    root->set("SchemeName", plist::String::New(options.scheme().value_or("")));
+
+    auto serialize = plist::Format::Any::Serialize(root.get(), plist::Format::Any::Create(plist::Format::XML::Create(plist::Format::Encoding::UTF8)));
+    if (serialize.first == nullptr || !filesystem->write(*serialize.first, archivePath + "/Info.plist")) {
+        fprintf(stderr, "error: unable to write archive Info.plist\n");
+        return false;
+    }
+
+    printf("** ARCHIVE SUCCEEDED **\n");
     return true;
 }
 
@@ -269,6 +409,16 @@ Run(process::User const *user, process::Context const *processContext, process::
     bool success = executor->build(user, processContext, processLauncher, filesystem, *buildEnvironment, parameters);
     if (!success) {
         return 1;
+    }
+
+    /* The `archive` action additionally packages products into an
+     * .xcarchive bundle consumable by -exportArchive. */
+    for (std::string const &action : options.actions()) {
+        if (action == "archive") {
+            if (!PerformArchive(user, filesystem, options, processContext)) {
+                return 1;
+            }
+        }
     }
 
     return 0;

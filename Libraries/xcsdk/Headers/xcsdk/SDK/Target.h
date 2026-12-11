@@ -13,8 +13,10 @@
 #include <xcsdk/SDK/Toolchain.h>
 #include <pbxsetting/Level.h>
 
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <ext/optional>
 
@@ -63,6 +65,24 @@ private:
 private:
     ext::optional<std::string>              _minimumSupportedToolsVersion;
     ext::optional<std::vector<std::string>> _supportedBuildToolComponents;
+
+public:
+    struct Variant {
+        Variant(std::string const &name, pbxsetting::Level const &settings) :
+            name(name),
+            settings(settings)
+        {
+        }
+        std::string       name;
+        pbxsetting::Level settings;
+    };
+
+private:
+    ext::optional<std::map<std::string, pbxsetting::Level>> _supportedTargets;
+    ext::optional<std::map<std::string, std::string>>       _versionMap;
+    ext::optional<std::map<std::string, std::string>>       _debuggerOptions;
+    ext::optional<std::string>                              _defaultVariant;
+    ext::optional<std::vector<Variant>>                     _variants;
 
 public:
     Target();
@@ -123,6 +143,18 @@ public:
     { return _minimumSupportedToolsVersion; }
     inline ext::optional<std::vector<std::string>> &supportedBuildToolComponents()
     { return _supportedBuildToolComponents; }
+
+public:
+    inline ext::optional<std::map<std::string, pbxsetting::Level>> const &supportedTargets() const
+    { return _supportedTargets; }
+    inline ext::optional<std::map<std::string, std::string>> const &versionMap() const
+    { return _versionMap; }
+    inline ext::optional<std::map<std::string, std::string>> const &debuggerOptions() const
+    { return _debuggerOptions; }
+    inline ext::optional<std::string> const &defaultVariant() const
+    { return _defaultVariant; }
+    inline ext::optional<std::vector<Variant>> const &variants() const
+    { return _variants; }
 
 public:
     pbxsetting::Level settings(void) const;

@@ -28,6 +28,8 @@ private:
     ext::optional<std::string> _productUserVisibleVersion;
     ext::optional<std::string> _productBuildVersion;
     ext::optional<std::string> _productCopyright;
+    ext::optional<std::string> _buildID;
+    ext::optional<std::string> _iosSupportVersion;
 
 public:
     Product();
@@ -43,6 +45,10 @@ public:
     { return _productBuildVersion; }
     inline ext::optional<std::string> const &copyright() const
     { return _productCopyright; }
+    inline ext::optional<std::string> const &buildID() const
+    { return _buildID; }
+    inline ext::optional<std::string> const &iosSupportVersion() const
+    { return _iosSupportVersion; }
 
 public:
     static Product::shared_ptr Open(libutil::Filesystem const *filesystem, std::string const &path);

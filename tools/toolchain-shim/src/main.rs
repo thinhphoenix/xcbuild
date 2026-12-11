@@ -131,13 +131,54 @@ fn is_link_invocation(argv: &[String]) -> bool {
     argv.iter().any(|a| a == "-o")
 }
 
-/// Undefined (external) symbol names from a thin 64-bit Mach-O object.
+/// Undefined (external) symbol names from a thin 64-bit Mach-O object,
+/// or from every member of an ar archive (e.g. a static library inputs
+/// references __isPlatformVersionAtLeast from an archived member).
 fn macho_undefined_symbols(path: &Path) -> Vec<String> {
     let Ok(mut f) = std::fs::File::open(path) else {
         return Vec::new();
     };
     let mut data = Vec::new();
-    if f.read_to_end(&mut data).is_err() || data.len() < 32 {
+    if f.read_to_end(&mut data).is_err() {
+        return Vec::new();
+    }
+    if data.len() >= 8 && &data[0..8] == b"!<arch>\n" {
+        let mut names = Vec::new();
+        let mut off = 8usize;
+        while off + 60 <= data.len() {
+            let header = &data[off..off + 60];
+            if &header[58..60] != b"`\n" {
+                break;
+            }
+            let size_str = std::str::from_utf8(&header[48..58]).unwrap_or("0").trim();
+            let Ok(size) = size_str.parse::<usize>() else {
+                break;
+            };
+            let start = off + 60;
+            // BSD ar variant: name field "#1/<len>" means the first <len>
+            // bytes of the member body are the file name; the object
+            // data follows it. (Apple archives use this form.)
+            let name_field = std::str::from_utf8(&header[0..16]).unwrap_or("").trim();
+            let data_start = if let Some(len_str) = name_field.strip_prefix("#1/") {
+                match len_str.parse::<usize>() {
+                    Ok(n) => start + n,
+                    Err(_) => start,
+                }
+            } else {
+                start
+            };
+            let end = (start + size).min(data.len());
+            names.extend(parse_macho_undefined(&data[data_start..end]));
+            // Members are padded to an even boundary.
+            off = start + size + (size % 2);
+        }
+        return names;
+    }
+    parse_macho_undefined(&data)
+}
+
+fn parse_macho_undefined(data: &[u8]) -> Vec<String> {
+    if data.len() < 32 {
         return Vec::new();
     }
     if data[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
@@ -518,6 +559,33 @@ fn translate_link(argv: &[String]) -> Vec<String> {
     // Provide __isPlatformVersionAtLeast ourselves when inputs reference
     // it (dyld supplies it on Apple platforms; no stub library exports it).
     {
+        let references_stub = |path: &Path| {
+            macho_undefined_symbols(path)
+                .iter()
+                .any(|sym| sym == "__isPlatformVersionAtLeast" || sym == "___isPlatformVersionAtLeast")
+        };
+        // -L directories, used to resolve -l<name> library tokens to files
+        // (archives referenced this way, e.g. -lreact-native-safe-area-context,
+        // can carry the undefined reference in a member object).
+        let mut lib_dirs: Vec<String> = Vec::new();
+        {
+            let mut j = 0;
+            while j < out.len() {
+                if out[j] == "-L" {
+                    if let Some(v) = out.get(j + 1) {
+                        lib_dirs.push(v.clone());
+                    }
+                    j += 2;
+                    continue;
+                }
+                if let Some(v) = out[j].strip_prefix("-L") {
+                    if v.starts_with('/') || v.starts_with('.') {
+                        lib_dirs.push(v.to_string());
+                    }
+                }
+                j += 1;
+            }
+        }
         let mut needs_stub = false;
         let mut i = 0;
         while i < out.len() {
@@ -526,10 +594,20 @@ fn translate_link(argv: &[String]) -> Vec<String> {
                 continue;
             }
             let tok = &out[i];
-            if !tok.starts_with('-') && Path::new(tok).is_file() {
-                for sym in macho_undefined_symbols(Path::new(tok)) {
-                    if sym == "__isPlatformVersionAtLeast" || sym == "___isPlatformVersionAtLeast" {
-                        needs_stub = true;
+            if !tok.starts_with('-') && Path::new(tok).is_file() && references_stub(Path::new(tok)) {
+                needs_stub = true;
+            } else if let Some(lib) = tok.strip_prefix("-l") {
+                if !lib.is_empty() {
+                    for dir in &lib_dirs {
+                        for cand in [
+                            Path::new(dir).join(format!("lib{lib}.a")),
+                            Path::new(dir).join(format!("lib{lib}.dylib")),
+                            Path::new(dir).join(format!("lib{lib}.tbd")),
+                        ] {
+                            if cand.is_file() && references_stub(&cand) {
+                                needs_stub = true;
+                            }
+                        }
                     }
                 }
             }
@@ -646,6 +724,108 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
     let mut arch: Option<String> = None;
     let mut deployment: Option<(String, String)> = None;
     let mut has_target = false;
+    // Explicit -fmodule-map-file maps make Linux clang build real
+    // modules from pod modulemaps (ReactCodegen, React-Core-prebuilt).
+    // Building those modules breaks in two ways Xcode does not hit:
+    // in C++ translation units the module build fails on ObjC headers
+    // (Foundation @protocol), and in ObjC++ units declarations from
+    // headers captured into the module (jsi::Value, std::shared_ptr)
+    // are invisible outside it. Xcode's effective behavior for these
+    // compilations is textual inclusion, so drop explicit modulemaps
+    // — except when the TU implements a module itself
+    // (-fmodule-implementation-of, e.g. Capacitor), where the map
+    // defining that module is required. Verified by replaying the
+    // failing React Native invocations (ShadowNodes.cpp,
+    // safeareacontext-generated.mm, RNCSafeAreaContext.mm,
+    // RNCSafeAreaViewState.cpp: all pass with maps dropped).
+    let has_module_implementation = argv
+        .iter()
+        .any(|a| a.contains("fmodule-implementation-of"));
+    // C++ / ObjC++ translation units are the ones corrupted by implicit
+    // modulemap discovery (SDK libc++ modulemap -> broken std/UIKit
+    // module builds); pure C / ObjC units instead need the discovery
+    // (e.g. `@import Foundation` in Cordova sources, and module-
+    // implementing ObjC units like Capacitor's). Gate the
+    // -fno-implicit-module-maps treatment on C++-family languages.
+    let tu_is_cpp_family = {
+        let mut cpp = false;
+        let mut j = 0;
+        while j < argv.len() {
+            let a = &argv[j];
+            if a == "-x" {
+                match argv.get(j + 1).map(|s| s.as_str()) {
+                    Some("c++")
+                    | Some("c++-header")
+                    | Some("c++-system-header")
+                    | Some("c++-user-header")
+                    | Some("objective-c++")
+                    | Some("objective-c++-header") => cpp = true,
+                    _ => {}
+                }
+                j += 2;
+                continue;
+            }
+            if !a.starts_with('-') {
+                let lower = a.to_ascii_lowercase();
+                if lower.ends_with(".mm")
+                    || lower.ends_with(".cpp")
+                    || lower.ends_with(".cc")
+                    || lower.ends_with(".cxx")
+                    || lower.ends_with(".cp")
+                    || lower.ends_with(".tcc")
+                {
+                    cpp = true;
+                }
+            }
+            j += 1;
+        }
+        cpp
+    };
+    // Translation units that use @import rely on clang's implicit
+    // modulemap search to resolve framework modules (e.g. Cordova's
+    // `@import Foundation`); disabling the search (below) breaks them
+    // with "module 'Foundation' not found". Detect @import in the
+    // TU's own sources and keep the default module behavior for those
+    // units. React
+    // Native's clang units use only #import/#include, so they still
+    // get the drop treatment they need.
+    // Only the TU's own sources count: the token after -include is the
+    // prefix header, whose @imports (RN prefix pchs import UIKit) must
+    // not disable the drop treatment — those units work textually.
+    let tu_uses_at_import = {
+        let mut uses = false;
+        let mut skip_next = false;
+        for a in argv {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if a == "-include" {
+                skip_next = true;
+                continue;
+            }
+            if a.starts_with('-') {
+                continue;
+            }
+            let lower = a.to_ascii_lowercase();
+            if !(lower.ends_with(".m")
+                || lower.ends_with(".mm")
+                || lower.ends_with(".h")
+                || lower.ends_with(".c")
+                || lower.ends_with(".cpp")
+                || lower.ends_with(".cc"))
+            {
+                continue;
+            }
+            if let Ok(data) = std::fs::read(a) {
+                if data.len() <= 1 << 20 && data.windows(7).any(|w| w == b"@import") {
+                    uses = true;
+                    break;
+                }
+            }
+        }
+        uses
+    };
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
@@ -672,6 +852,16 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
             i += 2;
             continue;
         }
+        // See has_module_implementation above: drop explicit modulemaps
+        // unless this TU implements a module itself or uses @import.
+        if !has_module_implementation && !tu_uses_at_import && a == "-fmodule-map-file" {
+            i += 2;
+            continue;
+        }
+        if !has_module_implementation && !tu_uses_at_import && a.starts_with("-fmodule-map-file=") {
+            i += 1;
+            continue;
+        }
         out.push(a.clone());
         i += 1;
     }
@@ -679,6 +869,32 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
         let arch = arch.unwrap_or_else(|| "arm64".to_string());
         let (plat, ver) = deployment.unwrap_or_else(|| ("ios".to_string(), "12.0".to_string()));
         out.insert(0, format!("--target={arch}-apple-{plat}{ver}"));
+    }
+    // Linux clang enforces module-import context more strictly than
+    // Xcode's clang for Apple SDK headers (e.g. std::underlying_type in
+    // Yoga headers); demote to match Xcode's effective behavior.
+    out.push("-Wno-module-import-context".to_string());
+    // With -fmodules, Linux clang searches include directories for
+    // implicit modulemaps and assigns headers found there to implicit
+    // modules: the Apple SDK libc++ modulemap (breaking Yoga's
+    // std::underlying_type) and pod header dirs (making jsi::Value
+    // invisible outside the implicit module). Xcode's clang loads
+    // only explicit -fmodule-map-file maps and framework modulemaps
+    // (its std module is prebuilt), so disable the implicit search
+    // for -fmodules compiles. Replaying the failing React Native
+    // invocations showed this flag alone (plus the modulemap drop
+    // above) fixes them; -fno-cxx-modules is not needed and breaks
+    // std:: visibility for module consumers.
+    if out.iter().any(|a| a == "-fmodules" || a == "-fcxx-modules")
+        && !tu_uses_at_import
+        && tu_is_cpp_family
+    {
+        out.push("-fno-implicit-module-maps".to_string());
+    }
+    if let Ok(trace) = env::var("TOOLCHAIN_SHIM_TRACE") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&trace) {
+            let _ = writeln!(f, "{}", out.join("\x1f"));
+        }
     }
     let program = clang_program(name.contains("++"));
     exec(&program, &out);
@@ -1136,6 +1352,54 @@ fn swift_mode(argv: &[String]) -> ! {
                 if let Some(m) = language_mode(v) {
                     *a = format!("-language-mode={m}");
                 }
+            }
+        }
+    }
+
+    // Same module-import-context demotion for the Clang importer (see
+    // clang_mode): forwarded via -Xcc.
+    out.push("-Xcc".to_string());
+    out.push("-Wno-module-import-context".to_string());
+
+    // Register pod modulemaps explicitly: Xcode's importer searches -I
+    // directories for <DirName>.modulemap (e.g.
+    // Pods/Headers/Public/ReactAppDependencyProvider/
+    // ReactAppDependencyProvider.modulemap, imported by RN's
+    // SceneDelegate.swift), but the open-source importer only finds
+    // module.modulemap. Pass each <dir>/<basename>.modulemap found in
+    // a -I/-Xcc -I directory via -Xcc -fmodule-map-file.
+    {
+        let mut dirs: Vec<String> = Vec::new();
+        let mut j = 0;
+        while j < out.len() {
+            let a = &out[j];
+            if a == "-I" {
+                if let Some(v) = out.get(j + 1) {
+                    dirs.push(v.clone());
+                }
+                j += 2;
+                continue;
+            }
+            if let Some(v) = a.strip_prefix("-I") {
+                if !v.is_empty() {
+                    dirs.push(v.to_string());
+                }
+            }
+            j += 1;
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for dir in dirs {
+            let base = match Path::new(&dir).file_name() {
+                Some(b) => b.to_string_lossy().to_string(),
+                None => continue,
+            };
+            let candidate = Path::new(&dir)
+                .join(format!("{base}.modulemap"));
+            let candidate_str = candidate.to_string_lossy().to_string();
+            if candidate.exists() && !seen.iter().any(|s| s == &candidate_str) {
+                seen.push(candidate_str.clone());
+                out.push("-Xcc".to_string());
+                out.push(format!("-fmodule-map-file={candidate_str}"));
             }
         }
     }

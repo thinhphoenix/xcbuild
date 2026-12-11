@@ -36,7 +36,7 @@ if [ -e "$SRC_TC/usr/lib" ]; then
   ln -sfn "$SRC_TC/usr/lib" "$TC/usr/lib"
 fi
 
-for tool in clang clang++ cc c++ gcc g++ ld libtool lipo dsymutil strip nmedit ranlib plutil actool ibtool codesign swiftc swift; do
+for tool in clang clang++ cc c++ gcc g++ ld libtool lipo dsymutil strip nmedit ranlib plutil ditto swift-stdlib-tool actool ibtool codesign swiftc swift; do
   ln -sfn "$SHIM_BIN" "$TC/usr/bin/$tool"
 done
 ln -sfn "$SHIM_BIN" "$TC/usr/libexec/PlistBuddy"

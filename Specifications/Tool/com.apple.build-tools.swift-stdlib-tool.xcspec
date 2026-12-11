@@ -11,8 +11,8 @@
     Identifier = com.apple.build-tools.swift-stdlib-tool;
     Name = "Swift stdlib tool";
 
-    /* TODO: Need swift-stdlib-tool to construct valid command line. */
-    CommandLine = "builtin-swiftStdLibTool [options]";
+    /* External tool (Linux shim provides it); there is no builtin driver. */
+    CommandLine = "swift-stdlib-tool [options]";
     RuleName = "CopySwiftLibs $(OutputPath)";
 
     DeeplyStatInputDirectories = YES;

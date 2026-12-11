@@ -97,6 +97,44 @@ else
   DEVDIR=$HOME/.local/xcbuild-devdir
 fi
 
+# Persist PATH (and DEVELOPER_DIR when a devdir exists) in shell rc
+# files so new terminals work without manual exports. Idempotent:
+# replaces any previous xcbuild block. Skip with XCBUILD_NO_RC=1.
+setup_shell_env() {
+  if [ "${XCBUILD_NO_RC:-}" = "1" ]; then
+    log "XCBUILD_NO_RC=1: skipping shell rc setup"
+    return
+  fi
+  local devdir=${XCBUILD_DEVDIR:-$DEVDIR}
+  local block=$TMP/rc-block.txt
+  {
+    echo "# >>> xcbuild >>>"
+    echo 'export PATH="$HOME/.local/bin:$PATH"'
+    if [ -d "$devdir/Toolchains" ]; then
+      echo "export DEVELOPER_DIR=\"$devdir\""
+    fi
+    echo "# <<< xcbuild <<<"
+  } > "$block"
+  local rc touched=0
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || continue
+    if awk '/^# >>> xcbuild >>>/{skip=1} !skip{print} /^# <<< xcbuild <<</{skip=0}' "$rc" > "$rc.xcbuild-tmp" 2>/dev/null; then
+      mv "$rc.xcbuild-tmp" "$rc"
+      cat "$block" >> "$rc"
+      touched=1
+    fi
+  done
+  if [ "$touched" -eq 0 ]; then
+    cp "$block" "$HOME/.bashrc" && touched=1
+  fi
+  if [ "$touched" -eq 1 ]; then
+    log "shell environment configured in ~/.bashrc/~/.zshrc (open a new terminal or run: source ~/.bashrc)"
+  else
+    log "warning: could not update shell rc files; set PATH/DEVELOPER_DIR manually"
+  fi
+}
+setup_shell_env
+
 # Smoke check (skip gracefully if no SDK devdir exists yet).
 if [ -d "$DEVDIR/Toolchains" ]; then
   DEVELOPER_DIR="$DEVDIR" "$PREFIX/bin/xcbuild" -version || true

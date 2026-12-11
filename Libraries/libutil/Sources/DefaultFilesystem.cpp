@@ -10,6 +10,7 @@
 #include <libutil/FSUtil.h>
 #include <libutil/Relative.h>
 
+#include <algorithm>
 #include <stack>
 #include <climits>
 #include <cstdlib>
@@ -1086,8 +1087,9 @@ removeDirectory(std::string const &path, bool recursive)
 {
     if (recursive) {
         bool success = true;
+        std::vector<std::string> directories;
 
-        success &= this->readDirectory(path, recursive, [this, &path, &success](std::string const &name) {
+        success &= this->readDirectory(path, recursive, [this, &path, &success, &directories](std::string const &name) {
             std::string full = path + "/" + name;
 
             ext::optional<Type> type = this->type(full);
@@ -1109,10 +1111,9 @@ removeDirectory(std::string const &path, bool recursive)
                     }
                     break;
                 case Type::Directory:
-                    if (!this->removeDirectory(full, false)) {
-                        success = false;
-                        return false;
-                    }
+                    // Defer: a directory can only be removed once empty,
+                    // which is not guaranteed when first encountered.
+                    directories.push_back(full);
                     break;
             }
 
@@ -1121,6 +1122,17 @@ removeDirectory(std::string const &path, bool recursive)
 
         if (!success) {
             return false;
+        }
+
+        // Remove collected directories deepest-first (a descendant path
+        // is always longer than its ancestor's).
+        std::sort(directories.begin(), directories.end(), [](std::string const &a, std::string const &b) {
+            return a.size() > b.size();
+        });
+        for (std::string const &directory : directories) {
+            if (!this->removeDirectory(directory, false)) {
+                return false;
+            }
         }
     }
 

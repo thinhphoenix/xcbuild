@@ -69,13 +69,21 @@ CreateOverrideLevels(process::Context const *processContext, Filesystem const *f
 xcexecution::Parameters Action::
 CreateParameters(Options const &options, std::vector<pbxsetting::Level> const &overrideLevels)
 {
+    /* `clean` is handled by the driver (BuildAction), not the executor. */
+    std::vector<std::string> actions;
+    for (std::string const &action : options.actions()) {
+        if (action != "clean") {
+            actions.push_back(action);
+        }
+    }
+
     return xcexecution::Parameters(
         options.workspace(),
         options.project(),
         options.scheme(),
         (!options.target().empty() ? ext::make_optional(options.target()) : ext::nullopt),
         options.allTargets(),
-        options.actions(),
+        actions,
         options.configuration(),
         overrideLevels);
 }

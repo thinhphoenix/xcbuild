@@ -17,6 +17,8 @@
 #include <xcsdk/SDK/Target.h>
 #include <plist/Dictionary.h>
 #include <plist/String.h>
+#include <plist/Format/Any.h>
+#include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
 #include <process/Context.h>
 
@@ -38,9 +40,48 @@ int VersionAction::
 Run(process::User const *user, process::Context const *processContext, Filesystem const *filesystem, Options const &options)
 {
     if (!options.sdk()) {
-        // TODO(grp): Real version numbers.
-        printf("xcbuild version 0.1\n");
-        printf("Build version 1\n");
+        /*
+         * Report the Xcode version from version.plist next to (or inside)
+         * the developer directory, in the exact format real xcodebuild
+         * uses ("Xcode <version>\nBuild version <build>") — build scripts
+         * (React Native, Flutter, CocoaPods checks) parse these lines.
+         * Fall back to xcbuild's own version when unavailable.
+         */
+        std::string xcodeVersion;
+        std::string buildVersion;
+        if (auto developerRoot = xcsdk::Environment::DeveloperRoot(user, processContext, filesystem)) {
+            std::vector<std::string> candidates = {
+                *developerRoot + "/version.plist",
+                libutil::FSUtil::GetDirectoryName(*developerRoot) + "/version.plist",
+            };
+            for (std::string const &candidate : candidates) {
+                std::vector<uint8_t> contents;
+                if (!filesystem->read(&contents, candidate)) {
+                    continue;
+                }
+                auto parsed = plist::Format::Any::Deserialize(contents);
+                plist::Dictionary *dict = plist::CastTo<plist::Dictionary>(parsed.first.get());
+                if (dict == nullptr) {
+                    continue;
+                }
+                if (auto v = dict->value<plist::String>("CFBundleShortVersionString")) {
+                    xcodeVersion = v->value();
+                }
+                if (auto v = dict->value<plist::String>("ProductBuildVersion")) {
+                    buildVersion = v->value();
+                }
+                if (!xcodeVersion.empty()) {
+                    break;
+                }
+            }
+        }
+        if (!xcodeVersion.empty()) {
+            printf("Xcode %s\n", xcodeVersion.c_str());
+            printf("Build version %s\n", buildVersion.empty() ? "1" : buildVersion.c_str());
+        } else {
+            printf("xcbuild version 0.1\n");
+            printf("Build version 1\n");
+        }
     } else {
         ext::optional<std::string> developerRoot = xcsdk::Environment::DeveloperRoot(user, processContext, filesystem);
         if (!developerRoot) {

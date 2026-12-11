@@ -14,9 +14,12 @@
 #include <xcformatter/DefaultFormatter.h>
 #include <xcformatter/NullFormatter.h>
 #include <builtin/Registry.h>
+#include <pbxbuild/DerivedDataHash.h>
 #include <libutil/Base.h>
+#include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
 #include <process/Context.h>
+#include <process/User.h>
 
 #if !_WIN32
 #include <unistd.h>
@@ -113,11 +116,73 @@ VerifySupportedOptions(Options const &options)
     }
 
     for (std::string const &action : options.actions()) {
-        if (action != "build") {
+        if (action != "build" && action != "clean") {
             fprintf(stderr, "warning: non-build action %s not implemented\n", action.c_str());
         }
     }
 
+    return true;
+}
+
+/*
+ * Implements the `clean` action: removes the project's DerivedData
+ * directory (the same <name>-<hash> directory a build would use).
+ * Returns false on error (already reported to stderr).
+ */
+static bool
+PerformClean(process::User const *user, process::Context const *processContext, Filesystem *filesystem, Options const &options)
+{
+    std::string const &workingDirectory = processContext->currentDirectory();
+
+    std::string given;
+    if (options.workspace()) {
+        given = *options.workspace();
+    } else if (options.project()) {
+        given = *options.project();
+    } else {
+        std::vector<std::string> candidates;
+        filesystem->readDirectory(workingDirectory, false, [&](std::string const &filename) -> bool {
+            std::string extension = libutil::FSUtil::GetFileExtension(filename);
+            if (extension == "xcodeproj" || extension == "xcworkspace") {
+                candidates.push_back(filename);
+            }
+            return true;
+        });
+        if (candidates.size() != 1) {
+            fprintf(stderr, "error: %s project or workspace found in %s\n", candidates.empty() ? "no" : "multiple", workingDirectory.c_str());
+            return false;
+        }
+        given = candidates.front();
+    }
+
+    std::string absolute = libutil::FSUtil::ResolveRelativePath(given, workingDirectory);
+    std::string resolved = filesystem->resolvePath(absolute);
+    if (!resolved.empty()) {
+        absolute = resolved;
+    }
+
+    std::string derivedDataDir;
+    if (options.derivedDataPath()) {
+        derivedDataDir = libutil::FSUtil::ResolveRelativePath(*options.derivedDataPath(), workingDirectory);
+    } else {
+        ext::optional<std::string> home = user->userHomeDirectory();
+        if (!home) {
+            fprintf(stderr, "error: couldn't find user home directory\n");
+            return false;
+        }
+        derivedDataDir = *home + "/Library/Developer/Xcode/DerivedData";
+    }
+
+    std::string target = derivedDataDir + "/" + pbxbuild::DerivedDataHash::Create(absolute).derivedDataHash();
+    auto type = filesystem->type(target);
+    if (type && *type == Filesystem::Type::Directory) {
+        if (!filesystem->removeDirectory(target, true)) {
+            fprintf(stderr, "error: couldn't remove %s\n", target.c_str());
+            return false;
+        }
+    }
+
+    printf("** CLEAN SUCCEEDED **\n");
     return true;
 }
 
@@ -132,6 +197,29 @@ Run(process::User const *user, process::Context const *processContext, process::
     /* Verify the build options are not conflicting or invalid. */
     if (!Action::VerifyBuildActions(options.actions())) {
         return -1;
+    }
+
+    /*
+     * Handle the `clean` action before building: remove the project's
+     * DerivedData directory. A trailing `build` action (filtered out of
+     * the parameters in Action::CreateParameters) proceeds below.
+     */
+    bool hasClean = false;
+    bool hasOtherAction = false;
+    for (std::string const &action : options.actions()) {
+        if (action == "clean") {
+            hasClean = true;
+        } else {
+            hasOtherAction = true;
+        }
+    }
+    if (hasClean) {
+        if (!PerformClean(user, processContext, filesystem, options)) {
+            return -1;
+        }
+        if (!hasOtherAction) {
+            return 0;
+        }
     }
 
     /*

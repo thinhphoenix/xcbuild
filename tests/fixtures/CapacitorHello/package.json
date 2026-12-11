@@ -1,0 +1,16 @@
+{
+  "name": "capacitor-hello",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal Capacitor fixture for xcbuild-on-Linux acceptance. Pinned to Capacitor 7.6.11 (last CocoaPods-based major; 8+ uses SwiftPM, which xcbuild does not support yet).",
+  "scripts": {
+    "build": "true"
+  },
+  "dependencies": {
+    "@capacitor/core": "7.6.11",
+    "@capacitor/ios": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}

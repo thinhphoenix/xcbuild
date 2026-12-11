@@ -101,29 +101,50 @@ static ext::optional<Config::Entry>
 ParseDirective(Filesystem const *filesystem, Environment const &environment, std::string const &directory, std::string const &line)
 {
     std::string include = "include";
-    if (line.compare(1, 1 + include.size(), include)) {
-        /* Handle include directive. */
-        std::string value = line.substr(1 + include.size());
-        if (ext::optional<Value> parsed = ParseInclude(value)) {
-            /* Determine the path on disk. */
-            std::string path = environment.expand(*parsed);
-            path = FSUtil::ResolveRelativePath(path, directory);
-
-            /* Load included config. */
-            if (ext::optional<Config> config = Config::Load(filesystem, environment, path)) {
-                return Config::Entry(*parsed, std::make_shared<Config>(*config));
-            } else {
-                /* Failed to load included config. */
-                return ext::nullopt;
-            }
-        } else {
-            /* Failed to parse include. */
-            return ext::nullopt;
-        }
-    } else {
+    bool optional = (line.compare(1, include.size() + 1, include + "?") == 0);
+    bool required = (!optional && line.compare(1, include.size(), include) == 0);
+    if (!optional && !required) {
         /* Unknown preprocessor directive. */
         return ext::nullopt;
     }
+
+    /* Handle include directive. */
+    std::string directive = optional ? include + "?" : include;
+    std::string value = line.substr(1 + directive.size());
+    ext::optional<Value> parsed = ParseInclude(value);
+    if (!parsed) {
+        /* Failed to parse include. */
+        return optional ? ext::optional<Config::Entry>(Config::Entry(Value::String(""), std::make_shared<Config>("", std::vector<Config::Entry>()))) : ext::nullopt;
+    }
+
+    /* Determine the path on disk. Relative includes are resolved
+     * against the including file's directory first; Xcode also finds
+     * paths relative to the project directory, which for the common
+     * layout (config in a subdirectory of the project root, e.g.
+     * ios/Flutter/Debug.xcconfig including "Pods/...") means walking
+     * up ancestor directories until the path exists. */
+    std::string expanded = environment.expand(*parsed);
+    std::string searchDirectory = directory;
+    for (int depth = 0; depth < 8; depth++) {
+        std::string path = FSUtil::ResolveRelativePath(expanded, searchDirectory);
+
+        /* Load included config. */
+        if (ext::optional<Config> config = Config::Load(filesystem, environment, path)) {
+            return Config::Entry(*parsed, std::make_shared<Config>(*config));
+        }
+
+        std::string parent = FSUtil::GetDirectoryName(searchDirectory);
+        if (parent == searchDirectory || parent.empty()) {
+            break;
+        }
+        searchDirectory = parent;
+    }
+
+    /* Failed to load included config. */
+    if (optional) {
+        return Config::Entry(*parsed, std::make_shared<Config>(expanded, std::vector<Config::Entry>()));
+    }
+    return ext::nullopt;
 }
 
 ext::optional<Config> Config::

@@ -94,13 +94,17 @@ fn deployment_from_flag(arg: &str) -> Option<(String, String)> {
 
 fn triple_platform(triple: &str) -> Option<(&str, &str)> {
     // arm64-apple-ios27.3 -> ("ios", "27.3"); x86_64-apple-macosx14.0 -> ("macos", "14.0")
+    // arm64-apple-macos15.0 -> ("macos", "15.0")  (version suffix must be
+    // stripped before matching the platform name, or ld64.lld rejects
+    // e.g. "macos15.0" as a malformed platform)
     let mut parts = triple.splitn(4, '-');
     let _arch = parts.next()?;
     let _vendor = parts.next()?;
     let os = parts.next()?;
-    let platform = match os {
+    let name_end = os.find(|c: char| c.is_ascii_digit()).unwrap_or(os.len());
+    let platform = match &os[..name_end] {
         "ios" | "iphoneos" => "ios",
-        "macosx" => "macos",
+        "macosx" | "macos" => "macos",
         "tvos" => "tvos",
         "watchos" => "watchos",
         "xros" => "xros",
@@ -261,6 +265,31 @@ fn platform_version_stub(arch: &str, platform: &str, version: &str) -> Option<Pa
 
 // ---------- link translation (clang-style args -> ld64.lld args) ----------
 
+/// Derive (ld64 platform, deployment version) from an SDK sysroot path
+/// such as ".../MacOSX.sdk" or ".../iPhoneOS27.3.sdk". Version comes
+/// from the SDK's SDKSettings.plist when readable, else a conservative
+/// per-platform fallback.
+fn sdk_platform_version(sysroot: &str) -> Option<(String, String)> {
+    let base = Path::new(sysroot).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let trimmed = base.strip_suffix(".sdk").unwrap_or(&base);
+    let name_end = trimmed.find(|c: char| c.is_ascii_digit()).unwrap_or(trimmed.len());
+    let (platform, fallback): (&str, &str) = match &trimmed[..name_end] {
+        "MacOSX" => ("macos", "15.0"),
+        "iPhoneOS" | "iPhoneSimulator" => ("ios", "12.0"),
+        "AppleTVOS" | "AppleTVSimulator" => ("tvos", "12.0"),
+        "WatchOS" | "WatchSimulator" => ("watchos", "5.0"),
+        "XROS" | "XRSimulator" => ("xros", "1.0"),
+        "DriverKit" => ("driverkit", "19.0"),
+        _ => return None,
+    };
+    let settings_path = Path::new(sysroot).join("SDKSettings.plist");
+    let version = read_info_plist(&settings_path)
+        .and_then(|dict| plist_string(&dict, "Version"))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| fallback.to_string());
+    Some((platform.to_string(), version))
+}
+
 fn translate_link(argv: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut arch: Option<String> = None;
@@ -413,6 +442,44 @@ fn translate_link(argv: &[String]) -> Vec<String> {
             out.push(plat);
             out.push(ver.clone());
             out.push(ver);
+        }
+    }
+    // Defaults for invocations that specified neither -arch nor
+    // -target (e.g. `clang -x c - -dynamiclib` stub links issued by
+    // build scripts during pod install): ld64.lld refuses to link
+    // without -arch. Default to arm64 and derive the platform from
+    // the SDK sysroot when one was given.
+    // xcrun conveys the SDK via the SDKROOT environment variable
+    // instead of -isysroot; synthesize -syslibroot so ld64.lld can
+    // find SDK libraries/frameworks for one-shot links.
+    if !out.iter().any(|x| x == "-syslibroot") {
+        if let Ok(sdkroot) = env::var("SDKROOT") {
+            if !sdkroot.is_empty() {
+                out.push("-syslibroot".into());
+                out.push(sdkroot);
+            }
+        }
+    }
+    let relocatable_default = out.iter().any(|x| x == "-r" || x == "-relocatable");
+    if !relocatable_default && !out.iter().any(|x| x == "-arch") {
+        out.push("-arch".into());
+        out.push("arm64".into());
+    }
+    if !relocatable_default && !out.iter().any(|x| x == "-platform_version") {
+        // Sysroot may come from -syslibroot in args or the SDKROOT env
+        // var xcrun sets for its children.
+        let sysroot = out
+            .windows(2)
+            .find(|w| w[0] == "-syslibroot")
+            .map(|w| w[1].clone())
+            .or_else(|| env::var("SDKROOT").ok().filter(|s| !s.is_empty()));
+        if let Some(sysroot) = sysroot {
+            if let Some((plat, ver)) = sdk_platform_version(&sysroot) {
+                out.push("-platform_version".into());
+                out.push(plat);
+                out.push(ver.clone());
+                out.push(ver);
+            }
         }
     }
     // Apple's ld processes LC_LINKER_OPTION autolink entries in object
@@ -635,7 +702,22 @@ fn translate_link(argv: &[String]) -> Vec<String> {
     // links; ld64.lld does not. Add it unless relocatable or already present.
     let relocatable = out.iter().any(|x| x == "-r");
     let has_lsystem = out.iter().any(|x| x == "-lSystem");
-    if !relocatable && !has_lsystem && out.iter().any(|x| x == "-platform_version" || x == "-syslibroot") {
+    let env_sysroot = env::var("SDKROOT").ok().filter(|s| !s.is_empty());
+    if !relocatable
+        && !has_lsystem
+        && (out.iter().any(|x| x == "-platform_version" || x == "-syslibroot") || env_sysroot.is_some())
+    {
+        // Make sure the SDK's usr/lib (where libSystem.tbd lives) is
+        // actually searched; ld64.lld does not always add it itself.
+        // The sysroot may come from -syslibroot in the args or from
+        // the SDKROOT environment variable set by xcrun.
+        let effective_sysroot = syslibroot.clone().or_else(|| env_sysroot.clone());
+        if let Some(sysroot) = &effective_sysroot {
+            let usrlib_flag = format!("-L{sysroot}/usr/lib");
+            if !out.iter().any(|x| x == &usrlib_flag || x == &format!("{sysroot}/usr/lib")) {
+                out.push(usrlib_flag);
+            }
+        }
         out.push("-lSystem".into());
     }
     out
@@ -730,6 +812,48 @@ fn is_source_path(tok: &str) -> bool {
         && Path::new(tok).is_file()
 }
 
+/// Indices of source inputs in a one-shot compile+link argv, in order.
+/// A lone `-` counts as a source (stdin) only when a language was given
+/// via `-x <lang>` and `-` is not the value of a preceding option
+/// (e.g. `-o -` means stdout output, not a source).
+fn link_source_indices(argv: &[String]) -> Vec<usize> {
+    let has_language = argv.iter().any(|a| a == "-x");
+    let mut indices = Vec::new();
+    for (idx, tok) in argv.iter().enumerate() {
+        if is_source_path(tok) {
+            indices.push(idx);
+        } else if has_language && tok == "-" {
+            let prev = if idx > 0 { argv[idx - 1].as_str() } else { "" };
+            let prev_is_option = matches!(
+                prev,
+                "-o" | "-MF"
+                    | "-MT"
+                    | "-MQ"
+                    | "-isysroot"
+                    | "-arch"
+                    | "-target"
+                    | "-x"
+                    | "-I"
+                    | "-L"
+                    | "-F"
+                    | "-filelist"
+                    | "-dependencyfile"
+                    | "-include"
+                    | "-imacros"
+                    | "-idirafter"
+                    | "-isystem"
+                    | "-Xlinker"
+                    | "-Xclang"
+                    | "-Xcc"
+            );
+            if !prev_is_option {
+                indices.push(idx);
+            }
+        }
+    }
+    indices
+}
+
 /// One-shot clang invocations (compile + link in a single command, as
 /// the Flutter tool issues: `xcrun clang -x c -arch arm64 stub.cc
 /// -dynamiclib ... -o App`) reach us as link invocations containing
@@ -737,10 +861,11 @@ fn is_source_path(tok: &str) -> bool {
 /// to a temporary object with the system clang, then link with the
 /// objects substituted for the sources.
 fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> {
-    let sources: Vec<String> = argv.iter().filter(|a| is_source_path(a)).cloned().collect();
-    if sources.is_empty() {
+    let source_indices = link_source_indices(argv);
+    if source_indices.is_empty() {
         return None;
     }
+    let sources: Vec<String> = source_indices.iter().map(|&i| argv[i].clone()).collect();
     // Derive --target from -arch / -m*-version-min=, as in compile mode.
     let mut arch: Option<String> = None;
     let mut deployment: Option<(String, String)> = None;
@@ -770,9 +895,18 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
         }
         i += 1;
     }
+    // xcrun passes the SDK via the SDKROOT environment variable rather
+    // than an -isysroot argument; fall back to it for sysroot/platform.
+    if sysroot.is_none() {
+        sysroot = env::var("SDKROOT").ok().filter(|s| !s.is_empty());
+    }
     let target = explicit_target.unwrap_or_else(|| {
         let arch = arch.unwrap_or_else(|| "arm64".to_string());
-        let (plat, ver) = deployment.unwrap_or_else(|| ("ios".to_string(), "12.0".to_string()));
+        // No -target/-m*-version-min: derive the platform from the SDK
+        // sysroot if given (e.g. MacOSX.sdk), else default to iOS.
+        let (plat, ver) = deployment
+            .or_else(|| sysroot.as_deref().and_then(sdk_platform_version))
+            .unwrap_or_else(|| ("ios".to_string(), "12.0".to_string()));
         format!("{arch}-apple-{plat}{ver}")
     });
 
@@ -784,7 +918,12 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
     for (idx, src) in sources.iter().enumerate() {
         let obj = dir.join(format!("src{idx}.o"));
         let lower = src.to_ascii_lowercase();
+        let lang_is_cxx = lang
+            .as_deref()
+            .map(|l| l.starts_with("c++") || l.starts_with("objective-c++"))
+            .unwrap_or(false);
         let is_cxx = name.contains("++")
+            || lang_is_cxx
             || lower.ends_with(".cc")
             || lower.ends_with(".cpp")
             || lower.ends_with(".cxx")
@@ -801,6 +940,11 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
             cmd.arg("-x").arg(lang);
         }
         cmd.arg("-c").arg(src).arg("-o").arg(&obj);
+        if src == "-" {
+            // Stdin source (`clang -x c - -dynamiclib`): the child
+            // inherits our stdin so the piped source is compiled.
+            cmd.stdin(std::process::Stdio::inherit());
+        }
         match cmd.status() {
             Ok(status) if status.success() => objects.push(obj.to_string_lossy().to_string()),
             Ok(status) => {
@@ -814,12 +958,14 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
         }
     }
 
-    // Substitute objects for sources in the original argv (in order),
-    // dropping any driver -x and its value (inputs are objects now).
+    // Substitute objects for sources in the original argv (by index,
+    // in order), dropping any driver -x and its value (inputs are
+    // objects now).
     let mut substituted: Vec<String> = Vec::new();
     let mut obj_iter = objects.into_iter();
     let mut skip_next = false;
-    for a in argv {
+    let source_set: std::collections::HashSet<usize> = source_indices.iter().copied().collect();
+    for (idx, a) in argv.iter().enumerate() {
         if skip_next {
             skip_next = false;
             continue;
@@ -828,7 +974,7 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
             skip_next = true;
             continue;
         }
-        if is_source_path(a) {
+        if source_set.contains(&idx) {
             if let Some(obj) = obj_iter.next() {
                 substituted.push(obj);
                 continue;
@@ -3784,6 +3930,99 @@ fn actool_mode(argv: &[String]) -> ! {
         let _ = std::fs::write(p, &bytes);
     }
     exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn triple_platform_strips_version_suffix() {
+        // Regression: arm64-apple-macos15.0 must yield "macos", not
+        // "macos15.0" (ld64.lld: malformed platform).
+        assert_eq!(triple_platform("arm64-apple-macos15.0"), Some(("macos", "15.0")));
+        assert_eq!(triple_platform("x86_64-apple-macosx14.0"), Some(("macos", "14.0")));
+        assert_eq!(triple_platform("arm64-apple-ios27.3"), Some(("ios", "27.3")));
+        assert_eq!(triple_platform("arm64-apple-ios"), Some(("ios", "12.0")));
+    }
+
+    #[test]
+    fn sdk_platform_version_fallbacks() {
+        assert_eq!(
+            sdk_platform_version("/nonexistent/MacOSX.sdk"),
+            Some(("macos".to_string(), "15.0".to_string()))
+        );
+        assert_eq!(
+            sdk_platform_version("/nonexistent/iPhoneOS27.3.sdk"),
+            Some(("ios".to_string(), "12.0".to_string()))
+        );
+        assert_eq!(sdk_platform_version("/nonexistent/Unknown.sdk"), None);
+    }
+
+    #[test]
+    fn link_sources_detect_stdin_with_language() {
+        // `clang -x c - -dynamiclib` (Expo stub link during pod install):
+        // "-" is a stdin source.
+        let a = argv(&["-x", "c", "-", "-dynamiclib", "-o", "/tmp/stub"]);
+        assert_eq!(link_source_indices(&a), vec![2]);
+        // Without -x, "-" alone is not treated as a source.
+        let b = argv(&["-", "-dynamiclib"]);
+        assert!(link_source_indices(&b).is_empty());
+        // `-o -` writes to stdout; not a source.
+        let c = argv(&["-x", "c", "-o", "-"]);
+        assert!(link_source_indices(&c).is_empty());
+    }
+
+    #[test]
+    fn link_sources_detect_real_files() {
+        let dir = env::temp_dir().join(format!("toolchain-shim-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("stub.cc");
+        std::fs::write(&src, "int x;\n").unwrap();
+        let a = vec![
+            "-x".to_string(),
+            "c".to_string(),
+            src.to_string_lossy().to_string(),
+            "-dynamiclib".to_string(),
+        ];
+        assert_eq!(link_source_indices(&a), vec![2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn translate_link_defaults_missing_arch() {
+        let out = translate_link(&argv(&["-dynamiclib", "-o", "/tmp/stub"]));
+        let pos = out.iter().position(|x| x == "-arch").expect("-arch injected");
+        assert_eq!(out[pos + 1], "arm64");
+    }
+
+    #[test]
+    fn translate_link_target_macos15() {
+        let out = translate_link(&argv(&["--target=arm64-apple-macos15.0", "-dynamiclib", "-o", "/tmp/stub"]));
+        let pos = out.iter().position(|x| x == "-platform_version").expect("-platform_version emitted");
+        assert_eq!(out[pos + 1], "macos");
+        assert_eq!(out[pos + 2], "15.0");
+        assert!(!out.iter().any(|x| x == "macos15.0"), "malformed platform token leaked: {out:?}");
+    }
+
+    #[test]
+    fn translate_link_sysroot_platform_default() {
+        let out = translate_link(&argv(&[
+            "-syslibroot",
+            "/nonexistent/MacOSX.sdk",
+            "-dynamiclib",
+            "-o",
+            "/tmp/stub",
+        ]));
+        let pos = out.iter().position(|x| x == "-platform_version").expect("-platform_version derived from sysroot");
+        assert_eq!(out[pos + 1], "macos");
+        assert!(out.iter().any(|x| x == "-lSystem"));
+        assert!(out.iter().any(|x| x == "-L/nonexistent/MacOSX.sdk/usr/lib"));
+    }
 }
 
 fn main() {

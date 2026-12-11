@@ -19,6 +19,7 @@
         FRAMEWORKS_FOLDER_PATH = "$(FULL_PRODUCT_NAME)/Frameworks";
         INFOPLIST_PATH = "$(FULL_PRODUCT_NAME)/Info.plist";
         WRAPPER_NAME = "$(FULL_PRODUCT_NAME)";
+        MACH_O_TYPE = mh_bundle;
         WRAPPER_EXTENSION = octest;
         INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Bundles";
         SKIP_INSTALL = YES;

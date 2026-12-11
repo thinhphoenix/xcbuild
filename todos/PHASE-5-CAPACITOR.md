@@ -1,13 +1,13 @@
 # Phase 5: Capacitor
 
-Progress: ██████████▒░░░ 75% (3/4)
+Progress: ██████████████ 100% (4/4)
 
 Goal: a pinned Capacitor sample builds (unsigned) through the drop-in `xcodebuild`/`xcrun` shims on Linux.
 
 - [x] Pin a Capacitor sample app (fixed version) as a test fixture in the repo
 - [x] Make `pod install` work on Linux for the generated `ios/` project (CocoaPods/Ruby), or document the exact workaround/shim required
 - [x] Ensure the Rust drop-in `xcodebuild`/`xcrun` shims on `PATH` satisfy Capacitor scripts (`cap sync` / build)
-- [ ] Build the Capacitor sample as an unsigned `.app` via the `xcbuild` workspace; verify bundle contents
+- [x] Build the Capacitor sample as an unsigned `.app` via the `xcbuild` workspace; verify bundle contents
 
 ## Notes
 
@@ -42,3 +42,29 @@ Goal: a pinned Capacitor sample builds (unsigned) through the drop-in `xcodebuil
      `codesign` shim.
   Workspace/scheme resolution, the `[CP] Check Pods Manifest.lock`
   script phase, and auxiliary-file generation all pass.
+- **Resolved (later sessions):** with Phase 4 Swift working, the
+  workspace now builds end-to-end unsigned (`ARCHS=arm64` override —
+  ld64.lld mishandles arm64e ObjC relocations in pod objects).
+  Fixes required along the way, all general xcbuild/shim fixes:
+  DependencyResolver product-name indexing by path basename + target
+  name (CocoaPods aggregate `Pods_App.framework`); `FULL_PRODUCT_NAME`
+  from product path basename; `MACH_O_TYPE` in ProductType specs;
+  `-dynamiclib` -> `-dylib` link translation; autolink-group expansion
+  in the shim linker (incl. SwiftUICore client-restriction drop and a
+  generated `__isPlatformVersionAtLeast` stub); libtool `-filelist`;
+  HeadersResolver modulemap -> `Modules/module.modulemap` plus
+  framework header-folder settings; Swift header also copied into
+  framework `Headers/`; generated-files headermap entries for the
+  Swift header; `EvaluateCondition` now handles `&&`/`||` (compound
+  spec conditions like CLANG_MODULE_IMPLEMENTATION_OF actually fire);
+  `CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES` default YES;
+  `TOOLCHAIN_DIR` exported to script phases.
+- Placeholder caveat (documented at build time by shim warnings):
+  `ibtool`/`actool` emit empty placeholder `.nib`/`.car` only when
+  `XCBUILD_IBTOOL_PLACEHOLDER=1` / `XCBUILD_ACTOOL_PLACEHOLDER=1` are
+  set — the resulting app builds and bundles correctly but storyboard
+  UI and asset catalogs are blank until real implementations land.
+- Verified bundle: `App.app/App` Mach-O arm64, `Frameworks/` with
+  Capacitor + Cordova frameworks and SwiftSupport dylibs,
+  `public/` web assets, `capacitor.config.json`, processed
+  `Info.plist`, placeholder storyboardc bundles and Assets.car.

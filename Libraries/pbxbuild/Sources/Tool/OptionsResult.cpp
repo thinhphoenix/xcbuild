@@ -31,37 +31,71 @@ Tool::OptionsResult::
 }
 
 static bool
+EvaluateConditionTerm(std::string const &term)
+{
+    std::string::size_type eq = term.find(" == ");
+    if (eq != std::string::npos) {
+        return (term.substr(0, eq) == term.substr(eq + 4));
+    }
+
+    std::string::size_type noteq = term.find(" != ");
+    if (noteq != std::string::npos) {
+        return (term.substr(0, noteq) != term.substr(noteq + 4));
+    }
+
+    return (!term.empty() && term != "NO");
+}
+
+static std::vector<std::string>
+SplitCondition(std::string const &expression, std::string const &separator)
+{
+    std::vector<std::string> parts;
+    std::string::size_type start = 0;
+    while (true) {
+        std::string::size_type pos = expression.find(separator, start);
+        if (pos == std::string::npos) {
+            parts.push_back(expression.substr(start));
+            break;
+        }
+        parts.push_back(expression.substr(start, pos - start));
+        start = pos + separator.size();
+    }
+    return parts;
+}
+
+static std::string
+TrimConditionTerm(std::string const &term)
+{
+    std::string::size_type first = term.find_first_not_of(" \t");
+    if (first == std::string::npos) {
+        return "";
+    }
+    std::string::size_type last = term.find_last_not_of(" \t");
+    return term.substr(first, last - first + 1);
+}
+
+static bool
 EvaluateCondition(std::string const &condition, pbxsetting::Environment const &environment)
 {
-#define WARN_UNHANDLED_CONDITION 0
-
-    // TODO(grp): Evaluate condition expression language correctly.
     std::string expression = environment.expand(pbxsetting::Value::Parse(condition));
 
-    std::string::size_type eq = expression.find(" == ");
-    if (eq != std::string::npos) {
-        std::string lhs = expression.substr(0, eq);
-        std::string rhs = expression.substr(eq + 4);
-#if WARN_UNHANDLED_CONDITION
-        fprintf(stderr, "warning: unhandled condition evaluation '%s' == '%s'\n", lhs.c_str(), rhs.c_str());
-#endif
-        return (lhs == rhs);
+    // Xcode condition expressions combine comparisons with && and ||
+    // (&& binds tighter). Variable expansion already happened above, so
+    // evaluate the expanded expression term by term.
+    for (std::string const &disjunction : SplitCondition(expression, " || ")) {
+        bool satisfied = true;
+        for (std::string const &term : SplitCondition(disjunction, " && ")) {
+            if (!EvaluateConditionTerm(TrimConditionTerm(term))) {
+                satisfied = false;
+                break;
+            }
+        }
+        if (satisfied) {
+            return true;
+        }
     }
 
-    std::string::size_type noteq = expression.find(" != ");
-    if (noteq != std::string::npos) {
-        std::string lhs = expression.substr(0, noteq);
-        std::string rhs = expression.substr(noteq + 4);
-#if WARN_UNHANDLED_CONDITION
-        fprintf(stderr, "warning: unhandled condition evaluation '%s' != '%s'\n", lhs.c_str(), rhs.c_str());
-#endif
-        return (lhs != rhs);
-    }
-
-#if WARN_UNHANDLED_CONDITION
-    fprintf(stderr, "warning: unhandled condition evaluation '%s'\n", expression.c_str());
-#endif
-    return expression != "NO";
+    return false;
 }
 
 static void

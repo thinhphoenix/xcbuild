@@ -15,6 +15,7 @@
     DefaultBuildProperties = {
         EXECUTABLE_NAME = "lib$(PRODUCT_NAME).a";
         EXECUTABLE_PATH = "$(EXECUTABLE_NAME)";
+        MACH_O_TYPE = staticlib;
         WRAPPER_EXTENSION = a;
         SKIP_INSTALL = YES;
     };

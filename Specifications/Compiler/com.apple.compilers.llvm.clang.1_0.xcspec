@@ -285,7 +285,7 @@
         {
             Name = "CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES";
             Type = Boolean;
-            DefaultValue = NO;
+            DefaultValue = YES;
             Condition = "$(CLANG_ENABLE_MODULES) == YES";
             CommandLineArgs = {
                 NO = (

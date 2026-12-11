@@ -11,6 +11,8 @@
 #include <pbxbuild/Phase/Context.h>
 #include <pbxbuild/Phase/File.h>
 #include <pbxbuild/Tool/CopyResolver.h>
+#include <pbxbuild/Tool/AuxiliaryFile.h>
+#include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
 
 namespace Phase = pbxbuild::Phase;
@@ -46,6 +48,18 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
     std::vector<Tool::Input> files = Phase::File::ResolveBuildFiles(Filesystem::GetDefaultUNSAFE(), phaseEnvironment, environment, _buildPhase->files());
 
     for (Tool::Input const &file : files) {
+        /*
+         * Module maps belong in the product's Modules/ directory under
+         * the fixed name module.modulemap (where clang looks for the
+         * framework module), not among the copied headers.
+         */
+        if (libutil::FSUtil::GetFileExtension(file.path()) == "modulemap") {
+            std::string modulesDirectory = targetBuildDirectory + "/" + environment.resolve("FULL_PRODUCT_NAME") + "/Modules";
+            auto moduleMapFile = Tool::AuxiliaryFile::File(modulesDirectory + "/module.modulemap", file.path());
+            phaseContext->toolContext().auxiliaryFiles().push_back(moduleMapFile);
+            continue;
+        }
+
         std::vector<std::string> const &attributes = file.attributes().value_or(std::vector<std::string>());
         bool isPublic  = std::find(attributes.begin(), attributes.end(), "Public") != attributes.end();
         bool isPrivate = std::find(attributes.begin(), attributes.end(), "Private") != attributes.end();

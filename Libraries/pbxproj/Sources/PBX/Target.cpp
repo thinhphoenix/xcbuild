@@ -14,6 +14,7 @@
 #include <plist/Dictionary.h>
 #include <plist/String.h>
 #include <plist/Keys/Unpack.h>
+#include <libutil/FSUtil.h>
 
 using pbxproj::PBX::Target;
 using pbxproj::Context;
@@ -37,7 +38,14 @@ settings(void) const
     if (_type == Type::Native) {
         PBX::NativeTarget const *nativeTarget = static_cast <PBX::NativeTarget const *> (this);
         if (PBX::FileReference::shared_ptr const &productReference = nativeTarget->productReference()) {
-            pbxsetting::Setting setting = pbxsetting::Setting::Create("FULL_PRODUCT_NAME", productReference->name());
+            /*
+             * FULL_PRODUCT_NAME is the on-disk product file name. The
+             * reference's `name` attribute is only a display name (e.g.
+             * CocoaPods sets name="Pods-App" for path Pods_App.framework),
+             * so prefer the basename of its path when present.
+             */
+            std::string fullProductName = productReference->path().empty() ? productReference->name() : libutil::FSUtil::GetBaseName(productReference->path());
+            pbxsetting::Setting setting = pbxsetting::Setting::Create("FULL_PRODUCT_NAME", fullProductName);
             settings.push_back(setting);
         }
     }

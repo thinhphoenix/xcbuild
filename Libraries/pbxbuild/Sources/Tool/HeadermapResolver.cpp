@@ -99,8 +99,23 @@ resolve(
     bool includeFrameworkEntriesForAllProductTypes = pbxsetting::Type::ParseBoolean(compilerEnvironment.resolve("HEADERMAP_INCLUDES_FRAMEWORK_ENTRIES_FOR_ALL_PRODUCT_TYPES"));
     bool includeProjectHeaders                     = pbxsetting::Type::ParseBoolean(compilerEnvironment.resolve("HEADERMAP_INCLUDES_PROJECT_HEADERS"));
 
-    // TODO(grp): Populate generated headers.
+    /*
+     * Populate the generated-files headermap with the Swift-generated
+     * header for this target (<Target>-Swift.h), which the Swift
+     * compiler emits (and the build copies into DerivedSources) before
+     * Objective-C sources in mixed targets import it, both bare and
+     * module-qualified (<Target>/<Target>-Swift.h).
+     */
     HeaderMap generatedFiles;
+    {
+        std::string derivedSourcesDir = compilerEnvironment.resolve("DERIVED_SOURCES_DIR");
+        if (!derivedSourcesDir.empty()) {
+            std::string swiftHeader = target->name() + "-Swift.h";
+            std::string directory = derivedSourcesDir + "/";
+            generatedFiles.add(swiftHeader, directory, swiftHeader);
+            generatedFiles.add(target->name() + "/" + swiftHeader, directory, swiftHeader);
+        }
+    }
 
     pbxproj::PBX::Project::shared_ptr project = target->project();
 

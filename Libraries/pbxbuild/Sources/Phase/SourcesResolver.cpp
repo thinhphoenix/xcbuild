@@ -96,6 +96,19 @@ CopySwiftModules(Phase::Environment const &phaseEnvironment, Phase::Context *pha
             std::string installedHeaderPath = environment.resolve("DERIVED_FILE_DIR") + "/" + headerName;
             dittoResolver->resolve(toolContext, moduleInfo.headerPath(), installedHeaderPath);
             moduleInfo.copiedArtifacts().push_back(installedHeaderPath);
+
+            if (isFramework) {
+                /*
+                 * Framework consumers (including this target's own
+                 * Objective-C sources) import the generated header as
+                 * <ModuleName>/<ModuleName>-Swift.h, which resolves via
+                 * framework search paths — so it must also live in the
+                 * framework's public Headers directory.
+                 */
+                std::string publicHeadersPath = environment.resolve("TARGET_BUILD_DIR") + "/" + environment.resolve("PUBLIC_HEADERS_FOLDER_PATH") + "/" + headerName;
+                dittoResolver->resolve(toolContext, moduleInfo.headerPath(), publicHeadersPath);
+                moduleInfo.copiedArtifacts().push_back(publicHeadersPath);
+            }
         }
     }
 

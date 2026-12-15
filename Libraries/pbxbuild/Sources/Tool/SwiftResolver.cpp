@@ -22,6 +22,8 @@
 #include <libutil/Filesystem.h>
 #include <libutil/FSUtil.h>
 
+#include <algorithm>
+
 namespace Tool = pbxbuild::Tool;
 using libutil::Filesystem;
 using libutil::FSUtil;
@@ -211,6 +213,43 @@ AppendCcFlags(std::vector<std::string> *args, pbxsetting::Environment const &env
 }
 
 static void
+AppendOtherSwiftFlags(std::vector<std::string> *args, pbxsetting::Environment const &environment)
+{
+    /*
+     * Forward OTHER_SWIFT_FLAGS verbatim (quote-aware tokenization), as
+     * Xcode does: CocoaPods targets rely on it for module map
+     * registrations, conditional compilation, and macro plugin loading.
+     */
+    std::vector<std::string> flags = pbxsetting::Type::ParseList(environment.resolve("OTHER_SWIFT_FLAGS"));
+    args->insert(args->end(), flags.begin(), flags.end());
+}
+
+static void
+AppendCxxInteropFlags(std::vector<std::string> *args, pbxsetting::Environment const &environment, std::vector<Tool::Input> const &inputs, std::string const &workingDirectory)
+{
+    /*
+     * C++ interoperability is intentionally NOT enabled here. Xcode
+     * does not turn it on from CLANG_CXX_LANGUAGE_STANDARD alone, and
+     * enabling it for every pod breaks downstream consumers (their
+     * importer then parses the C++ sections of generated Swift
+     * headers, which the open-source compiler emits with _impl
+     * classes referenced before declaration). Targets that truly
+     * need it (their Swift code uses C++ types from an imported
+     * module, e.g. ExpoModulesCore via ExpoModulesJSI_Cxx) are
+     * handled by the toolchain shim, which retries the compile
+     * with formal interoperability when the plain compile fails
+     * with "missing required module" / "requires feature
+     * 'cplusplus'". Targets whose flags already select an
+     * interoperability mode keep it untouched (handled by the
+     * existing-token check in the shim retry predicate).
+     */
+    (void)args;
+    (void)environment;
+    (void)inputs;
+    (void)workingDirectory;
+}
+
+static void
 AppendObjcHeader(
     std::vector<std::string> *args,
     std::vector<std::string> *outputs,
@@ -240,6 +279,7 @@ AppendUnderlyingModule(
     std::vector<Tool::AuxiliaryFile> *auxiliaryFiles,
     Tool::Context const *toolContext,
     pbxsetting::Environment const &environment,
+    std::vector<Tool::Input> const &inputs,
     std::string const &headerName)
 {
     /* No module map means no underlying module to import. */
@@ -254,6 +294,39 @@ AppendUnderlyingModule(
      */
     std::string moduleName = environment.resolve("PRODUCT_MODULE_NAME");
 
+    /*
+     * Read the module map contents so the intermediate copy can be adjusted:
+     * a `framework module` outside a `.framework` layout cannot resolve its
+     * umbrella header with clang 21, so demote it to a plain module in the
+     * intermediate copy only (the installed module map keeps its form).
+     */
+    std::string moduleMapContents;
+    {
+        Tool::AuxiliaryFile::Chunk const &chunk = moduleMap->contents();
+        if (chunk.type() == Tool::AuxiliaryFile::Chunk::Type::Data && chunk.data()) {
+            moduleMapContents.assign(chunk.data()->begin(), chunk.data()->end());
+        } else if (chunk.type() == Tool::AuxiliaryFile::Chunk::Type::File && chunk.file()) {
+            std::vector<uint8_t> bytes;
+            if (Filesystem::GetDefaultUNSAFE()->read(&bytes, *chunk.file())) {
+                moduleMapContents.assign(bytes.begin(), bytes.end());
+            }
+        }
+    }
+    bool strippedFrameworkKeyword = false;
+    std::string::size_type searchFrom = 0;
+    while (searchFrom < moduleMapContents.size()) {
+        std::string::size_type at = moduleMapContents.find("framework module ", searchFrom);
+        if (at == std::string::npos) {
+            break;
+        }
+        if (at == 0 || moduleMapContents[at - 1] == '\n') {
+            moduleMapContents.erase(at, 10);
+            strippedFrameworkKeyword = true;
+        } else {
+            searchFrom = at + 17;
+        }
+    }
+
     std::string unextendedModuleMap = "\n";
     unextendedModuleMap += "module " + moduleName + ".__Swift {\n";
     unextendedModuleMap += "  exclude header \"" + headerName + "\"\n";
@@ -263,8 +336,31 @@ AppendUnderlyingModule(
     auto unextendedModuleMapChunk = Tool::AuxiliaryFile::Chunk::Data(unextendedModuleMapData);
 
     std::string unextendedModuleMapPath = environment.resolve("TARGET_TEMP_DIR") + "/" + "unextended-module.modulemap";
-    auto unextendedModuleMapFile = Tool::AuxiliaryFile(unextendedModuleMapPath, { moduleMap->contents(), unextendedModuleMapChunk });
+    std::vector<Tool::AuxiliaryFile::Chunk> unextendedChunks;
+    if (!moduleMapContents.empty()) {
+        auto moduleMapData = std::vector<uint8_t>(moduleMapContents.begin(), moduleMapContents.end());
+        unextendedChunks.push_back(Tool::AuxiliaryFile::Chunk::Data(moduleMapData));
+    } else {
+        unextendedChunks.push_back(moduleMap->contents());
+    }
+    unextendedChunks.push_back(unextendedModuleMapChunk);
+    auto unextendedModuleMapFile = Tool::AuxiliaryFile(unextendedModuleMapPath, unextendedChunks);
     auxiliaryFiles->push_back(unextendedModuleMapFile);
+
+    /*
+     * The importer also finds the intermediate module map by search
+     * (`-I<TARGET_TEMP_DIR>` below), where the `framework module` form
+     * cannot resolve its umbrella outside a `.framework` layout. Place the
+     * plain-module form in DerivedSources instead (earlier in the search
+     * order), leaving the intermediate and installed module maps untouched
+     * so framework consumers still see the `framework module` form.
+     */
+    if (strippedFrameworkKeyword) {
+        auto derivedData = std::vector<uint8_t>(moduleMapContents.begin(), moduleMapContents.end());
+        auto derivedChunk = Tool::AuxiliaryFile::Chunk::Data(derivedData);
+        std::string derivedModuleMapPath = environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/module.modulemap";
+        auxiliaryFiles->push_back(Tool::AuxiliaryFile(derivedModuleMapPath, { derivedChunk }));
+    }
 
     /*
      * Create a VFS overlay to load the above module map. This replaces the module map in the product,
@@ -283,6 +379,28 @@ AppendUnderlyingModule(
     unextendedModuleOverlay += "      'type': 'file',\n";
     unextendedModuleOverlay += "      'name': '" + FSUtil::GetBaseName(moduleMap->finalPath()) + "',\n";
     unextendedModuleOverlay += "      'external-contents': '" + unextendedModuleMapPath + "',\n";
+    /*
+     * Files under an overlaid directory are only visible through the overlay,
+     * so map the umbrella header copy (placed in TARGET_TEMP_DIR below) into
+     * the virtual module map directory as well.
+     */
+    {
+        std::string marker = "umbrella header \"";
+        std::string::size_type at = moduleMapContents.find(marker);
+        if (at != std::string::npos) {
+            std::string::size_type begin = at + marker.size();
+            std::string::size_type end = moduleMapContents.find('"', begin);
+            if (end != std::string::npos) {
+                std::string umbrellaName = moduleMapContents.substr(begin, end - begin);
+                if (!umbrellaName.empty()) {
+                    unextendedModuleOverlay += "    },{\n";
+                    unextendedModuleOverlay += "      'type': 'file',\n";
+                    unextendedModuleOverlay += "      'name': '" + umbrellaName + "',\n";
+                    unextendedModuleOverlay += "      'external-contents': '" + environment.resolve("TARGET_TEMP_DIR") + "/" + umbrellaName + "',\n";
+                }
+            }
+        }
+    }
     unextendedModuleOverlay += "    }]\n";
     unextendedModuleOverlay += "  }]\n";
     unextendedModuleOverlay += "}\n";
@@ -299,6 +417,131 @@ AppendUnderlyingModule(
     args->push_back("-ivfsoverlay");
     args->push_back("-Xcc");
     args->push_back(unextendedModuleOverlayPath);
+
+    /*
+     * The overlay alone is not reliably picked up by the Clang
+     * importer in swiftc (the virtual module map lives in a products
+     * directory that may not be on any search path; this produced
+     * "underlying Objective-C module '<name>' not found" for Swift
+     * pods such as expo-dev-menu-interface). Put TARGET_TEMP_DIR on
+     * the header search path so the importer discovers the module
+     * map there by search (explicit -fmodule-map-file causes
+     * "redefinition of module" when the importer also finds the
+     * same module via the regular search paths).
+     */
+    args->push_back("-Xcc");
+    args->push_back("-I" + environment.resolve("TARGET_TEMP_DIR"));
+
+    /*
+     * The importer resolves the umbrella header relative to the
+     * module map's directory first. The generated module map lives in
+     * TARGET_TEMP_DIR, where the umbrella header does not exist yet,
+     * so copy it next to the module map as an auxiliary file. The
+     * umbrella is located next to the source module map (when the
+     * target uses an input MODULEMAP_FILE) or via HEADER_SEARCH_PATHS.
+     */
+    {
+        std::string contents;
+        ext::optional<std::string> sourceModuleMapPath;
+        Tool::AuxiliaryFile::Chunk const &chunk = moduleMap->contents();
+        if (chunk.type() == Tool::AuxiliaryFile::Chunk::Type::Data && chunk.data()) {
+            contents.assign(chunk.data()->begin(), chunk.data()->end());
+        } else if (chunk.type() == Tool::AuxiliaryFile::Chunk::Type::File && chunk.file()) {
+            sourceModuleMapPath = *chunk.file();
+            std::vector<uint8_t> bytes;
+            if (Filesystem::GetDefaultUNSAFE()->read(&bytes, *chunk.file())) {
+                contents.assign(bytes.begin(), bytes.end());
+            }
+        }
+
+        std::string umbrellaHeaderName;
+        {
+            std::string marker = "umbrella header \"";
+            std::string::size_type at = contents.find(marker);
+            if (at != std::string::npos) {
+                std::string::size_type begin = at + marker.size();
+                std::string::size_type end = contents.find('"', begin);
+                if (end != std::string::npos) {
+                    umbrellaHeaderName = contents.substr(begin, end - begin);
+                }
+            }
+        }
+
+        if (!umbrellaHeaderName.empty()) {
+            std::vector<std::string> candidateDirs;
+            if (sourceModuleMapPath) {
+                candidateDirs.push_back(FSUtil::GetDirectoryName(*sourceModuleMapPath));
+            }
+            std::string intermediateDir = FSUtil::GetDirectoryName(moduleMap->intermediatePath());
+            candidateDirs.push_back(intermediateDir);
+            for (std::string const &dir : pbxsetting::Type::ParseList(environment.resolve("HEADER_SEARCH_PATHS"))) {
+                candidateDirs.push_back(dir);
+            }
+            /*
+             * The Headers phase installs public/private headers into the
+             * product (framework `Headers/`, or next to a static library's
+             * modulemap), which HEADER_SEARCH_PATHS does not cover on its
+             * own. Look there too (e.g. Capacitor.framework/Headers).
+             */
+            std::string targetBuildDirectory = environment.resolve("TARGET_BUILD_DIR");
+            for (char const *variable : { "PUBLIC_HEADERS_FOLDER_PATH", "PRIVATE_HEADERS_FOLDER_PATH" }) {
+                std::string subdirectory = environment.resolve(variable);
+                if (!subdirectory.empty()) {
+                    candidateDirs.push_back(targetBuildDirectory + "/" + subdirectory);
+                }
+            }
+            candidateDirs.push_back(targetBuildDirectory + "/" + moduleName);
+            /*
+             * Source directories of this target's own inputs: the umbrella
+             * header usually sits beside the Swift sources (e.g.
+             * Capacitor.h next to CapacitorBridge.swift), and unlike the
+             * product Headers directory it exists at resolve time.
+             */
+            for (Tool::Input const &input : inputs) {
+                std::string directory = FSUtil::GetDirectoryName(input.path());
+                if (std::find(candidateDirs.begin(), candidateDirs.end(), directory) == candidateDirs.end()) {
+                    candidateDirs.push_back(directory);
+                }
+            }
+
+            std::string foundUmbrella;
+            for (std::string const &dir : candidateDirs) {
+                std::vector<std::string> candidates = {
+                    dir + "/" + umbrellaHeaderName,
+                    dir + "/" + moduleName + "/" + umbrellaHeaderName,
+                };
+                for (std::string const &candidate : candidates) {
+                    if (Filesystem::GetDefaultUNSAFE()->exists(candidate)) {
+                        foundUmbrella = candidate;
+                        break;
+                    }
+                }
+                if (!foundUmbrella.empty()) {
+                    break;
+                }
+            }
+
+            if (!foundUmbrella.empty()) {
+                std::string umbrellaPath = environment.resolve("TARGET_TEMP_DIR") + "/" + umbrellaHeaderName;
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(umbrellaPath, foundUmbrella));
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/" + umbrellaHeaderName, foundUmbrella));
+
+                /*
+                 * The importer also loads the module map through the VFS
+                 * overlay, whose virtual location is the final module map
+                 * directory; umbrella lookup is relative to that directory,
+                 * so place a copy there too (e.g.
+                 * Capacitor.framework/Modules/Capacitor.h).
+                 */
+                std::string finalUmbrellaPath = FSUtil::GetDirectoryName(moduleMap->finalPath()) + "/" + umbrellaHeaderName;
+                if (finalUmbrellaPath != umbrellaPath) {
+                    auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(finalUmbrellaPath, foundUmbrella));
+                }
+            } else {
+                fprintf(stderr, "warning: umbrella header '%s' for underlying module '%s' not found near module map\n", umbrellaHeaderName.c_str(), moduleName.c_str());
+            }
+        }
+    }
 }
 
 void Tool::SwiftResolver::
@@ -382,7 +625,11 @@ resolve(
     /*
      * Automatically import the underlying Objective-C module if available.
      */
-    AppendUnderlyingModule(&arguments, &auxiliaryFiles, toolContext, environment, headerName);
+    AppendUnderlyingModule(&arguments, &auxiliaryFiles, toolContext, environment, inputs, headerName);
+
+    /* Append target-specific Swift and C++ interop flags. */
+    AppendOtherSwiftFlags(&arguments, environment);
+    AppendCxxInteropFlags(&arguments, environment, inputs, toolContext->workingDirectory());
 
     /* Compiler working directory. */
     arguments.push_back("-Xcc");

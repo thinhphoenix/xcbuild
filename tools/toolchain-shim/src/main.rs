@@ -37,6 +37,37 @@ fn resolve(candidates: &[&str]) -> String {
 }
 
 fn clang_program(cpp: bool) -> String {
+    // Prefer the Swift toolchain's clang (the one paired with the
+    // swiftc we exec for Swift compiles and with the SDK's Swift
+    // version). Newer distro clangs diverge from Apple's fork in
+    // diagnostics Apple-target code relies on (e.g. `@protocol(X)`
+    // of a merely forward-declared protocol is a hard error after
+    // LLVM 21 but accepted by the Swift toolchain's clang).
+    let swiftc = resolve_swiftc();
+    if let Some(dir) = Path::new(&swiftc).parent() {
+        let names: &[&str] = if cpp {
+            &["clang++", "clang-21++"]
+        } else {
+            &["clang-21", "clang"]
+        };
+        let self_path = env::current_exe()
+            .ok()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        for name in names {
+            let cand = dir.join(name);
+            if !cand.exists() {
+                continue;
+            }
+            // Skip ourselves when invoked from a symlink farm that
+            // points tool names back at this binary.
+            if let Some(self_path) = &self_path {
+                if std::fs::canonicalize(&cand).ok().as_ref() == Some(self_path) {
+                    continue;
+                }
+            }
+            return cand.to_string_lossy().to_string();
+        }
+    }
     if cpp {
         resolve(&["clang++"])
     } else {
@@ -45,6 +76,14 @@ fn clang_program(cpp: bool) -> String {
 }
 
 fn ld64_program() -> String {
+    // The Swift toolchain bundles an ld64.lld without Mach-O support, so the
+    // distro LLD is the one that can link iOS executables. XCBUILD_LD64
+    // overrides it (e.g. to test another LLD version against a linker crash).
+    if let Ok(p) = env::var("XCBUILD_LD64") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
     resolve(&["ld64.lld"])
 }
 
@@ -720,6 +759,12 @@ fn translate_link(argv: &[String]) -> Vec<String> {
         }
         out.push("-lSystem".into());
     }
+    // ld64.lld crashes in ObjCMethListSection::setUp on the relative ObjC
+    // method lists clang 21 emits for this SDK; the absolute method-list form
+    // libobjc also accepts is produced instead.
+    if !relocatable_default && !out.iter().any(|x| x == "-no_objc_relative_method_lists") {
+        out.push("-no_objc_relative_method_lists".into());
+    }
     out
 }
 
@@ -934,6 +979,9 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
         cmd.arg(format!("--target={target}"));
         if let Some(sysroot) = &sysroot {
             cmd.arg("-isysroot").arg(sysroot);
+            if let Some(include) = swift_bridging_include(sysroot) {
+                cmd.arg(format!("-I{}", include.display()));
+            }
         }
         if let Some(lang) = &lang {
             // Honor a driver-wide -x (e.g. `-x c` applied to a .cc file).
@@ -985,6 +1033,884 @@ fn compile_sources_for_link(name: &str, argv: &[String]) -> Option<Vec<String>> 
     Some(substituted)
 }
 
+/// Directory containing `swift/bridging` (and friends) for the given
+/// SDK sysroot: walk ancestors of the sysroot to the developer root
+/// and look under Toolchains/*/usr/include. Apple's clang finds this
+/// via its toolchain resource dir; Linux clang does not, so Swift
+/// C++-interop headers fail to resolve without an explicit -I.
+fn swift_bridging_include(sysroot: &str) -> Option<PathBuf> {
+    for ancestor in Path::new(sysroot).ancestors() {
+        let toolchains = ancestor.join("Toolchains");
+        if let Ok(entries) = std::fs::read_dir(&toolchains) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("usr/include");
+                if candidate.join("swift/bridging").exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Module name passed to `-fmodule-implementation-of`, handling the
+/// `-Xclang -fmodule-implementation-of -Xclang <name>` spelling xcbuild
+/// emits as well as joined `-fmodule-implementation-of=<name>`.
+/// The value may also be a modulemap path (then it ends in `.modulemap`).
+fn module_implementation_name(argv: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if let Some(v) = a.strip_prefix("-fmodule-implementation-of=") {
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+        if a == "-fmodule-implementation-of" {
+            let mut j = i + 1;
+            if argv.get(j).map(|s| s.as_str()) == Some("-Xclang") {
+                j += 1;
+            }
+            if let Some(v) = argv.get(j) {
+                if !v.starts_with('-') {
+                    return Some(v.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// All module names defined by the modulemap at `path`.
+fn modulemap_module_names(path: &Path) -> Vec<String> {
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(_) => return Vec::new(),
+    };
+    if data.len() > (1 << 20) {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&data);
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        for prefix in ["framework module ", "module "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != '{')
+                    .collect();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+                break;
+            }
+        }
+    }
+    names
+}
+
+/// Does the modulemap at `path` define `module <name>` (or
+/// `framework module <name>`)? Unreadable files conservatively
+/// count as matching so their registration is kept.
+fn map_defines_module(path: &Path, name: &str) -> bool {
+    if name.ends_with(".modulemap") {
+        return path.to_string_lossy() == name;
+    }
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(_) => return true,
+    };
+    if data.len() > (1 << 20) {
+        return true;
+    }
+    let text = String::from_utf8_lossy(&data);
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        for prefix in ["module ", "framework module "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                if let Some(after) = rest.strip_prefix(name) {
+                    let boundary_ok = after.is_empty()
+                        || after.starts_with(|c: char| {
+                            c == ' ' || c == '\t' || c == '{' || c == '\r'
+                        });
+                    if boundary_ok {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// One module block parsed from a modulemap (flat maps only: submodule
+/// nesting is not modeled, matching the pod maps seen in practice).
+#[allow(dead_code)] // `name` kept for diagnostics/future use
+struct ParsedMapModule {
+    name: String,
+    /// Raw header path strings as written in the map.
+    headers: Vec<String>,
+}
+
+fn parse_modulemap_modules(text: &str) -> Vec<ParsedMapModule> {
+    let mut modules: Vec<ParsedMapModule> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mut consumed = false;
+        for prefix in ["framework module ", "module "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                // Submodule declarations are indented inside a parent
+                // module; only column-0 declarations start a block we
+                // model. (Unindented names were already collected by
+                // modulemap_module_names regardless of indentation.)
+                if !line.starts_with(|c: char| c == ' ' || c == '\t') {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && *c != '{')
+                        .collect();
+                    if !name.is_empty() {
+                        modules.push(ParsedMapModule {
+                            name,
+                            headers: Vec::new(),
+                        });
+                        open = true;
+                    }
+                }
+                consumed = true;
+                break;
+            }
+        }
+        if consumed {
+            continue;
+        }
+        if line == "}" {
+            open = false;
+            continue;
+        }
+        if !open {
+            continue;
+        }
+        for strip in ["header \"", "umbrella header \"", "textual header \""] {
+            if let Some(rest) = trimmed.strip_prefix(strip) {
+                if let Some(end) = rest.find('"') {
+                    if let Some(m) = modules.last_mut() {
+                        m.headers.push(rest[..end].to_string());
+                    }
+                }
+                break;
+            }
+        }
+    }
+    modules
+}
+
+fn header_has_include_guard(path: &Path) -> bool {
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    let head = &data[..data.len().min(8192)];
+    let text = String::from_utf8_lossy(head);
+    text.lines().take(80).any(|line| {
+        let t = line.trim_start();
+        t.starts_with("#pragma once") || t.starts_with("#ifndef")
+    })
+}
+
+/// Canonical absolute form for header identity comparisons: resolves
+/// symlinks (CocoaPods farm entries point at the canonical pod headers,
+/// and both spellings must compare equal).
+fn canon_abs(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => absolutize_path(path),
+    }
+}
+
+/// Does every direct #include/#import of `candidate` that resolves to a
+/// file under `map_dir` resolve into `allowed` (the target module's
+/// listed headers)? Includes resolving outside the map directory (SDK,
+/// stdlib, other pods) do not constrain the assignment.
+/// Parse one `#include <...>` / `#import "..."` line into
+/// (path, is_quoted).
+fn parse_include_line(line: &str) -> Option<(&str, bool)> {
+    let t = line.trim_start();
+    let rest = t
+        .strip_prefix("#include")
+        .or_else(|| t.strip_prefix("#import"))?
+        .trim_start();
+    if let Some(r) = rest.strip_prefix('<') {
+        r.find('>').map(|e| (&r[..e], false))
+    } else if let Some(r) = rest.strip_prefix('"') {
+        r.find('"').map(|e| (&r[..e], true))
+    } else {
+        None
+    }
+}
+
+/// Does `dir` directly contain a generated `*-Swift.h` file?
+fn dir_contains_swift_header(dir: &Path) -> bool {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with("-Swift.h") && entry.path().is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn direct_includes_within(
+    candidate: &Path,
+    map_dir_abs: &Path,
+    allowed: &std::collections::HashSet<PathBuf>,
+) -> bool {
+    let data = match std::fs::read(candidate) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    if data.len() > (1 << 20) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&data);
+    let parent = candidate.parent().unwrap_or(map_dir_abs);
+    for line in text.lines() {
+        let (inc, quoted) = match parse_include_line(line) {
+            Some(v) => v,
+            None => continue,
+        };
+        let resolved: PathBuf = if quoted {
+            canon_abs(&parent.join(inc))
+        } else {
+            let joined = canon_abs(&map_dir_abs.join(inc));
+            if joined.is_file() {
+                joined
+            } else {
+                continue; // resolves outside the map directory
+            }
+        };
+        if resolved == canon_abs(candidate) {
+            continue;
+        }
+        if resolved.starts_with(map_dir_abs) && !allowed.contains(&resolved) {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_header_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 || out.len() > 20000 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_header_files(&p, depth + 1, out);
+        } else if p.is_file() {
+            let lower = p.to_string_lossy().to_ascii_lowercase();
+            if lower.ends_with(".h")
+                || lower.ends_with(".hpp")
+                || lower.ends_with(".hh")
+                || lower.ends_with(".hxx")
+            {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Build a completed copy of the modulemap at `original` in the shadow
+/// dir, or None when no completion is needed/possible.
+///
+/// Two defects of shipped pod modulemaps break the Linux Swift Clang
+/// importer (both verified by replaying EXDevLauncher's failing
+/// invocation; Xcode's importer tolerates them):
+///
+/// 1. Shared headers missing from every module. React-Core-prebuilt's
+///    hand-written map lists only 116 of ~840 headers under Headers/;
+///    `react/timing/primitives.h` is listed nowhere, so it is captured
+///    textually into *both* ReactNativeHeaders_react (via
+///    JSRuntimeFactory -> ReactCdp -> TracingAgent) and the consuming
+///    ObjC module (via RCTComponentViewProtocol -> EventLogger),
+///    producing "redefinition of 'HighResDuration'" across modules.
+///    Fix: promote an unlisted header into the single module that owns
+///    its top-level directory, but only when the header is
+///    include-guarded (not a fragment like *-inl.h) and every direct
+///    include of it that resolves inside the map directory is already
+///    listed in that module — the conservative subset that cannot
+///    introduce cross-module cycles — and only when the header is
+///    *contested*: reachable from the listed roots of at least two
+///    distinct modules across all registered maps (the exact
+///    precondition for the cross-module capture). Uncontested
+///    headers (e.g. yoga's internal debug headers, reachable from
+///    no root) stay textual, so a C++ header is never promoted
+///    into a module the importer builds in Objective-C mode.
+///    Listing primitives.h this way makes both inclusion sites
+///    import the same module header.
+/// 2. Framework consumer maps capturing libc++ headers. The `jsi`
+///    module shipped by the SPM driver lists headers that include
+///    <string> etc.; Linux clang captures those SDK headers into the
+///    module, colliding with the std.* modules other modules see
+///    ("reference to 'string' is ambiguous"). Fix: add `exclude
+///    header` for SDK libc++ headers (<sdk>/usr/include/c++/v1) to
+///    every module of a *.framework modulemap.
+#[allow(clippy::too_many_lines)]
+fn synthesize_modulemap(
+    original: &Path,
+    sdk_root: Option<&Path>,
+    claimed: &mut std::collections::HashSet<PathBuf>,
+    contested: &std::collections::HashSet<PathBuf>,
+) -> Option<PathBuf> {
+    let orig_str = original.to_string_lossy().to_string();
+    // Never touch SDK maps or our own synthesized outputs.
+    if orig_str.contains("shadow-headers") {
+        return None;
+    }
+    if original
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(".sdk"))
+    {
+        return None;
+    }
+    let data = std::fs::read(original).ok()?;
+    if data.len() > (4 << 20) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&data).to_string();
+    let map_dir = original.parent()?.to_path_buf();
+    let map_dir_abs = canon_abs(&map_dir);
+    let modules = parse_modulemap_modules(&text);
+    if modules.is_empty() {
+        return None;
+    }
+    let resolve = |raw: &str| -> PathBuf {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            canon_abs(p)
+        } else {
+            canon_abs(&map_dir_abs.join(p))
+        }
+    };
+    // Absolute paths of every listed header, per module and overall.
+    let mut listed_all: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut listed_by_module: Vec<std::collections::HashSet<PathBuf>> = Vec::new();
+    // Top-level directory component -> owning module indices.
+    let mut top_owners: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (idx, m) in modules.iter().enumerate() {
+        let mut set = std::collections::HashSet::new();
+        for h in &m.headers {
+            let abs = resolve(h);
+            listed_all.insert(abs.clone());
+            set.insert(abs);
+            let rel = resolve(h)
+                .strip_prefix(&map_dir_abs)
+                .ok()
+                .map(|r| r.to_path_buf());
+            if let Some(rel) = rel {
+                if let Some(first) = rel.components().next() {
+                    // Only directory components count as ownership
+                    // prefixes; a candidate needs >= 2 components.
+                    if rel.components().count() >= 2 {
+                        let key = first.as_os_str().to_string_lossy().to_string();
+                        let v = top_owners.entry(key).or_default();
+                        if !v.contains(&idx) {
+                            v.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        listed_by_module.push(set);
+    }
+    // Completion candidates: headers under the map dir listed nowhere.
+    let mut additions: Vec<(usize, PathBuf)> = Vec::new();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    collect_header_files(&map_dir, 0, &mut candidates);
+    candidates.sort();
+    for cand in &candidates {
+        let abs = canon_abs(cand);
+        if listed_all.contains(&abs) || claimed.contains(&abs) {
+            continue;
+        }
+        // Only headers actually captured by two different modules
+        // need promotion; everything else keeps textual inclusion.
+        if !contested.contains(&abs) {
+            continue;
+        }
+        let fname = cand
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if fname.ends_with("-inl.h") {
+            continue;
+        }
+        if !header_has_include_guard(cand) {
+            continue;
+        }
+        let rel = match abs.strip_prefix(&map_dir_abs) {
+            Ok(r) => r.to_path_buf(),
+            Err(_) => continue,
+        };
+        if rel.components().count() < 2 {
+            continue;
+        }
+        let top = rel
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_default();
+        let owners = match top_owners.get(&top) {
+            Some(o) if o.len() == 1 => o[0],
+            _ => continue,
+        };
+        if !direct_includes_within(cand, &map_dir_abs, &listed_by_module[owners]) {
+            continue;
+        }
+        claimed.insert(abs.clone());
+        additions.push((owners, abs));
+    }
+    // libc++ excludes for framework modulemaps.
+    let mut excludes: Vec<PathBuf> = Vec::new();
+    let in_framework = original
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(".framework"));
+    if in_framework {
+        let cpp_dir = sdk_root
+            .map(|s| s.join("usr/include/c++/v1"))
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                env::var("SDKROOT").ok().and_then(|root| {
+                    let p = Path::new(&root).join("usr/include/c++/v1");
+                    p.is_dir().then_some(p)
+                })
+            });
+        if let Some(cpp_dir) = cpp_dir {
+            if let Ok(entries) = std::fs::read_dir(&cpp_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    if lower.ends_with(".h") || lower.ends_with(".hpp") {
+                        excludes.push(absolutize_path(&p));
+                    }
+                }
+            }
+            excludes.sort();
+        }
+    }
+    if additions.is_empty() && excludes.is_empty() {
+        return None;
+    }
+    // Emit the synthesized map: absolutize every header path (the synth
+    // lives in the shadow dir, so relative paths would break), and
+    // insert additions/excludes before each module's closing brace.
+    let mut additions_by_module: std::collections::HashMap<usize, Vec<PathBuf>> =
+        std::collections::HashMap::new();
+    for (idx, abs) in &additions {
+        additions_by_module.entry(*idx).or_default().push(abs.clone());
+    }
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut current: Option<usize> = None;
+    let mut module_cursor = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mut started = false;
+        for prefix in ["framework module ", "module "] {
+            if !line.starts_with(|c: char| c == ' ' || c == '\t')
+                && trimmed.strip_prefix(prefix).is_some()
+            {
+                current = Some(module_cursor);
+                module_cursor += 1;
+                started = true;
+                break;
+            }
+        }
+        if started {
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if line == "}" {
+            if let Some(idx) = current {
+                if let Some(adds) = additions_by_module.get(&idx) {
+                    for a in adds {
+                        out_lines.push(format!("  header \"{}\"", a.display()));
+                    }
+                }
+                for ex in &excludes {
+                    out_lines.push(format!("  exclude header \"{}\"", ex.display()));
+                }
+                current = None;
+            }
+            out_lines.push(line.to_string());
+            continue;
+        }
+        // Absolutize header paths.
+        let mut rewritten: Option<String> = None;
+        for strip in ["header \"", "umbrella header \"", "textual header \""] {
+            if let Some(pos) = line.find(strip) {
+                let rest = &line[pos + strip.len()..];
+                if let Some(end) = rest.find('"') {
+                    let raw = &rest[..end];
+                    let abs = resolve(raw);
+                    rewritten = Some(format!(
+                        "{}{}{}{}",
+                        &line[..pos + strip.len()],
+                        abs.display(),
+                        &rest[end..],
+                        ""
+                    ));
+                }
+                break;
+            }
+        }
+        out_lines.push(rewritten.unwrap_or_else(|| line.to_string()));
+    }
+    let shadow_dir = shim_cache_dir().join("shadow-headers");
+    if std::fs::create_dir_all(&shadow_dir).is_err() {
+        return None;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    orig_str.hash(&mut hasher);
+    let synth_path = shadow_dir.join(format!("synth-map-{:016x}.modulemap", hasher.finish()));
+    std::fs::write(&synth_path, out_lines.join("\n") + "\n").ok()?;
+    Some(synth_path)
+}
+
+/// `@import` names used by generated Swift compatibility headers on the Clang
+/// include path (`-I<...>/Swift Compatibility Header/*-Swift.h`).
+fn swift_header_imports(argv: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < argv.len() {
+        let argument = &argv[index];
+        index += 1;
+        let directory = if argument == "-I" {
+            argv.get(index).cloned()
+        } else {
+            argument.strip_prefix("-I").map(|path| path.to_string())
+        };
+        let directory = match directory {
+            Some(directory) if directory.ends_with("Swift Compatibility Header") => directory,
+            _ => continue,
+        };
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_swift_header = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.ends_with("-Swift.h"))
+                .unwrap_or(false);
+            if !is_swift_header {
+                continue;
+            }
+            let contents = match std::fs::read_to_string(&path) {
+                Ok(contents) => contents,
+                Err(_) => continue,
+            };
+            let mut rest = contents.as_str();
+            while let Some(at) = rest.find("@import ") {
+                let after = &rest[at + "@import ".len()..];
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                let name = &after[..end];
+                if !name.is_empty() && !names.iter().any(|known| known == name) {
+                    names.push(name.to_string());
+                }
+                rest = &after[end..];
+            }
+        }
+    }
+    names
+}
+
+/// SDK root from an `-isysroot` argument.
+fn clang_sysroot(argv: &[String]) -> Option<String> {
+    argv.windows(2)
+        .find(|pair| pair[0] == "-isysroot")
+        .map(|pair| pair[1].clone())
+        .or_else(|| {
+            argv.iter().find_map(|argument| {
+                argument
+                    .strip_prefix("-isysroot=")
+                    .map(|path| path.to_string())
+            })
+        })
+}
+
+/// Index of module names to module map paths for an SDK: frameworks keep their
+/// map under `System/Library/Frameworks/*/Modules`, while SDK-level modules
+/// (`ObjectiveC`, `Dispatch`, `Darwin`) live in `usr/include`, sometimes in
+/// their own module map and sometimes in the shared one. Generated Swift
+/// headers import a mix of both, so index the whole SDK once and cache it.
+fn sdk_module_map_index(sysroot: &str) -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    fn walk(directory: &Path, depth: usize, index: &mut HashMap<String, String>) {
+        if depth > 4 {
+            return;
+        }
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, depth + 1, index);
+                continue;
+            }
+            let is_module_map = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.ends_with(".modulemap"))
+                .unwrap_or(false);
+            if !is_module_map {
+                continue;
+            }
+            let contents = match std::fs::read_to_string(&path) {
+                Ok(contents) => contents,
+                Err(_) => continue,
+            };
+            let mut rest = contents.as_str();
+            while let Some(at) = rest.find("module ") {
+                let after = &rest[at + "module ".len()..];
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                    .unwrap_or(after.len());
+                let name = &after[..end];
+                if !name.is_empty() && name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    index
+                        .entry(name.to_string())
+                        .or_insert_with(|| path.display().to_string());
+                    if let Some((head, _)) = name.split_once('.') {
+                        index
+                            .entry(head.to_string())
+                            .or_insert_with(|| path.display().to_string());
+                    }
+                }
+                rest = &after[end.max(1)..];
+            }
+        }
+    }
+
+    let stamp = std::fs::metadata(sysroot)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let digest: String = sha1_bytes(format!("{sysroot}:{stamp}").as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let cache = shim_cache_dir().join(format!("sdk-modules-{digest}.txt"));
+
+    let mut index: HashMap<String, String> = HashMap::new();
+    if let Ok(contents) = std::fs::read_to_string(&cache) {
+        for line in contents.lines() {
+            if let Some((name, path)) = line.split_once('\t') {
+                index.insert(name.to_string(), path.to_string());
+            }
+        }
+        if !index.is_empty() {
+            return index;
+        }
+    }
+
+    walk(Path::new(&format!("{sysroot}/usr/include")), 0, &mut index);
+    walk(
+        Path::new(&format!("{sysroot}/System/Library/Frameworks")),
+        0,
+        &mut index,
+    );
+
+    if !index.is_empty() {
+        let mut serialized = String::new();
+        for (name, path) in &index {
+            serialized.push_str(&format!("{name}\t{path}\n"));
+        }
+        let _ = std::fs::write(&cache, serialized);
+    }
+
+    index
+}
+
+/// Bounds-safety macros the Xcode 27 SDK's libc headers use. `sys/cdefs.h`
+/// only defines them in its "no `<ptrcheck.h>`" fallback branch; clang 21 has
+/// no pointer-check support, yet the headers can still see the macros as
+/// undefined while the `Darwin` module is built. Defining them to nothing is
+/// what the SDK itself does for older compilers.
+const POINTER_CHECK_DEFINES: &[&str] = &[
+    "__ptrcheck_abi_assume_single()=",
+    "__ptrcheck_abi_assume_unsafe_indexable()=",
+    "__ptrcheck_unavailable=",
+    "__ptrcheck_unavailable_r(REPLACEMENT)=",
+];
+
+/// Remove the C++ interop sections of a generated Swift header while keeping
+/// its Objective-C declarations. Swift emits the ObjC part first and a C++
+/// thunk section after it; the thunks reference `_impl` types declared later in
+/// that same section, so a plain ObjC++ consumer cannot parse them.
+fn sanitize_swift_header(contents: &str) -> String {
+    let mut out = String::new();
+    let mut cut = false;
+    let mut removed_conditionals: i32 = 0;
+    for line in contents.lines() {
+        let trimmed = line.trim_start();
+        if !cut && trimmed.starts_with("namespace ") && line.contains("SWIFT_SYMBOL_MODULE(") {
+            cut = true;
+        }
+        if cut {
+            if trimmed.starts_with("#if") {
+                removed_conditionals += 1;
+            } else if trimmed.starts_with("#endif") {
+                removed_conditionals -= 1;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    // Balance conditionals opened before the cut but closed after it.
+    while removed_conditionals < 0 {
+        out.push_str("#endif\n");
+        removed_conditionals += 1;
+    }
+    out
+}
+
+
+/// Run a Clang invocation, retrying with the blamed generated Swift header
+/// emptied when the failed compile complains inside a `*-Swift.h`.
+///
+/// The generated Swift compatibility header of a pod that uses C++ interop
+/// (`ExpoModulesCore`) declares C++ thunks that only parse in that module's own
+/// compile; a plain C++/ObjC++ unit that includes it cannot parse them, and
+/// macOS's toolchain tolerates that because the header is only parsed lazily
+/// where needed. Emptying the offending header for the consumer unit reproduces
+/// that behaviour, exactly like the `swiftc` ladder does.
+fn exec_with_swift_header_retry(program: &str, argv: &[String]) -> ! {
+    use std::io::Write;
+
+    let base: Vec<String> = argv.to_vec();
+    // Blamed header -> replacement stage (0 sanitized, 1 empty).
+    let mut states: Vec<(String, u8)> = Vec::new();
+    let mut last_status: Option<std::process::ExitStatus> = None;
+
+    for _round in 0..6 {
+        let mut args = base.clone();
+        if !states.is_empty() {
+            let dir = shim_cache_dir().join("swifth-overlay");
+            let _ = std::fs::create_dir_all(&dir);
+            let mut roots = Vec::new();
+            for (header, stage) in &states {
+                let digest: String = sha1_bytes(header.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                let replacement = dir.join(format!("swifth-{digest}-{stage}.h"));
+                if !replacement.exists() {
+                    if let Ok(contents) = std::fs::read_to_string(header) {
+                        let body = if *stage == 0 {
+                            sanitize_swift_header(&contents)
+                        } else {
+                            String::from("\n")
+                        };
+                        let _ = std::fs::write(&replacement, body);
+                    }
+                }
+                roots.push(format!(
+                    "    {{'type': 'file', 'name': '{header}', 'external-contents': '{}'}}",
+                    replacement.display()
+                ));
+            }
+            let overlay = dir.join(format!("overlay-{}.yaml", std::process::id()));
+            let yaml = format!(
+                "{{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n{}\n  ]\n}}\n",
+                roots.join(",\n")
+            );
+            if std::fs::write(&overlay, yaml).is_ok() {
+                args.push("-ivfsoverlay".to_string());
+                args.push(overlay.display().to_string());
+            }
+        }
+
+        let output = match std::process::Command::new(program).args(&args).output() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("toolchain-shim: cannot exec {program}: {error}");
+                exit(127);
+            }
+        };
+
+        if output.status.success() {
+            let _ = std::io::stdout().write_all(&output.stdout);
+            let _ = std::io::stderr().write_all(&output.stderr);
+            exit(0);
+        }
+
+        last_status = Some(output.status);
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        // Find a generated Swift header that is blamed and can be replaced
+        // (sanitized first, emptied afterwards).
+        let mut next: Option<(String, u8)> = None;
+        for line in stderr.lines() {
+            if let Some(at) = line.find("-Swift.h:") {
+                let end = at + "-Swift.h".len();
+                let path = &line[..end];
+                if !path.starts_with('/') || !Path::new(path).is_file() {
+                    continue;
+                }
+                match states.iter().find(|(header, _)| header == path) {
+                    None => {
+                        next = Some((path.to_string(), 0));
+                        break;
+                    }
+                    Some((_, stage)) if *stage == 0 => {
+                        next = Some((path.to_string(), 1));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        match next {
+            Some((header, stage)) => {
+                states.retain(|(existing, _)| existing != &header);
+                states.push((header, stage));
+            }
+            None => {
+                let _ = std::io::stdout().write_all(&output.stdout);
+                let _ = std::io::stderr().write_all(&output.stderr);
+                exit(output.status.code().unwrap_or(1));
+            }
+        }
+    }
+
+    exit(last_status.and_then(|status| status.code()).unwrap_or(1));
+}
+
 fn clang_mode(name: &str, argv: &[String]) -> ! {
     if is_link_invocation(argv) {
         let link_argv = compile_sources_for_link(name, argv).unwrap_or_else(|| argv.to_vec());
@@ -1011,9 +1937,9 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
     // failing React Native invocations (ShadowNodes.cpp,
     // safeareacontext-generated.mm, RNCSafeAreaContext.mm,
     // RNCSafeAreaViewState.cpp: all pass with maps dropped).
-    let has_module_implementation = argv
-        .iter()
-        .any(|a| a.contains("fmodule-implementation-of"));
+    let own_module_name = module_implementation_name(argv);
+    let has_module_implementation = own_module_name.is_some()
+        || argv.iter().any(|a| a.contains("fmodule-implementation-of"));
     // C++ / ObjC++ translation units are the ones corrupted by implicit
     // modulemap discovery (SDK libc++ modulemap -> broken std/UIKit
     // module builds); pure C / ObjC units instead need the discovery
@@ -1125,15 +2051,54 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
             i += 2;
             continue;
         }
-        // See has_module_implementation above: drop explicit modulemaps
-        // unless this TU implements a module itself or uses @import.
-        if !has_module_implementation && !tu_uses_at_import && a == "-fmodule-map-file" {
-            i += 2;
-            continue;
-        }
-        if !has_module_implementation && !tu_uses_at_import && a.starts_with("-fmodule-map-file=") {
+        // Linux clang (21 and 23) crashes in
+        // ASTContext::getRawCommentNoCacheImpl while attaching doc
+        // comments when -Wdocumentation is enabled (observed on
+        // ExpoModulesCore's SwiftUIVirtualViewObjCDev.mm once parsing
+        // reaches the @implementation). The warning is cosmetic;
+        // drop the enabling token (and its -Wdocumentation-* family).
+        if a == "-Wdocumentation" || a.starts_with("-Wdocumentation-") {
             i += 1;
             continue;
+        }
+        // See has_module_implementation above: drop explicit modulemaps
+        // unless this TU uses @import, or the map defines the very
+        // module this TU implements. Keeping other pods' maps (e.g.
+        // React-Core-prebuilt's ReactNativeHeaders_react) for a
+        // module-implementing C++ TU makes Clang build those modules
+        // and capture libc++ headers into them, which then collides
+        // with the TU's textual includes ("reference to 'string' is
+        // ambiguous"). Textual inclusion is Xcode's effective behavior
+        // for those headers anyway.
+        if a == "-fmodule-map-file" || a.starts_with("-fmodule-map-file=") {
+            let map_path: Option<String> = if a == "-fmodule-map-file" {
+                argv.get(i + 1).cloned()
+            } else {
+                Some(
+                    a.strip_prefix("-fmodule-map-file=")
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            };
+            // C++-family TUs get textual inclusion for other pods'
+            // headers (module builds capture libc++ headers and break
+            // visibility — see drop comment above); ObjC/C TUs that
+            // implement a module keep the old behavior (all maps kept)
+            // because they rely on imported module declarations
+            // (e.g. RCTBridgeModule's full @protocol definition).
+            let keep = tu_uses_at_import
+                || (has_module_implementation
+                    && (!tu_is_cpp_family
+                        || match (&own_module_name, &map_path) {
+                            (Some(name), Some(path)) => {
+                                map_defines_module(Path::new(path), name)
+                            }
+                            _ => true,
+                        }));
+            if !keep {
+                i += if a == "-fmodule-map-file" { 2 } else { 1 };
+                continue;
+            }
         }
         out.push(a.clone());
         i += 1;
@@ -1147,6 +2112,13 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
     // Xcode's clang for Apple SDK headers (e.g. std::underlying_type in
     // Yoga headers); demote to match Xcode's effective behavior.
     out.push("-Wno-module-import-context".to_string());
+    // The Xcode 27 SDK marks its libc headers with the bounds-safety macros
+    // (`__ptrcheck_abi_assume_single()` in copyfile.h/removefile.h), which
+    // clang 21 does not provide; define them to nothing exactly like the SDK's
+    // own `sys/cdefs.h` fallback branch does.
+    for define in POINTER_CHECK_DEFINES {
+        out.push(format!("-D{define}"));
+    }
     // With -fmodules, Linux clang searches include directories for
     // implicit modulemaps and assigns headers found there to implicit
     // modules: the Apple SDK libc++ modulemap (breaking Yoga's
@@ -1163,14 +2135,72 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
         && tu_is_cpp_family
     {
         out.push("-fno-implicit-module-maps".to_string());
+
+        // Generated Swift compatibility headers import their frameworks with
+        // `@import` (e.g. `@import CoreFoundation;`). With implicit module maps
+        // disabled that lookup fails, so register those module maps explicitly:
+        // the text is still included the way the rest of the TU is, but the
+        // `@import` resolves.
+        let imports = swift_header_imports(&out);
+        if !imports.is_empty() {
+            if let Some(sysroot) = clang_sysroot(&out) {
+                let index = sdk_module_map_index(&sysroot);
+                for name in imports {
+                    if let Some(module_map) = index.get(&name) {
+                        out.push(format!("-fmodule-map-file={module_map}"));
+                    }
+                }
+            }
+        }
     }
     if let Ok(trace) = env::var("TOOLCHAIN_SHIM_TRACE") {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&trace) {
             let _ = writeln!(f, "{}", out.join("\x1f"));
         }
     }
+    // Expose <swift/bridging> from the extracted Xcode toolchain
+    // (Swift C++ interop headers) for Apple-target compiles.
+    if let Some(pos) = out.iter().position(|a| a == "-isysroot") {
+        if let Some(sysroot) = out.get(pos + 1) {
+            if let Some(include) = swift_bridging_include(sysroot) {
+                out.push(format!("-I{}", include.display()));
+            }
+        }
+    }
+    // Same-target C++ compiles may include the target's own generated
+    // Swift header (e.g. NitroImage's nitrogen bridge:
+    // `__has_include("NitroImage-Swift.h")`). xcbuild emits that header
+    // into the objects directory and only copies it to DerivedSources
+    // after all compile tasks of the phase have run, so at C++ compile
+    // time the canonical locations do not have it yet and the include
+    // fails. The `-o` output directory is that objects directory;
+    // expose it when it contains generated Swift headers.
+    {
+        let mut obj_out: Option<String> = None;
+        let mut j = 0;
+        while j < out.len() {
+            if out[j] == "-o" {
+                obj_out = out.get(j + 1).cloned();
+                break;
+            }
+            if let Some(v) = out[j].strip_prefix("-o") {
+                if !v.is_empty() && !v.starts_with('-') {
+                    obj_out = Some(v.to_string());
+                    break;
+                }
+            }
+            j += 1;
+        }
+        if let Some(obj) = obj_out {
+            if let Some(dir) = Path::new(&obj).parent() {
+                if dir_contains_swift_header(dir) {
+                    out.push(format!("-I{}", dir.display()));
+                }
+            }
+        }
+    }
     let program = clang_program(name.contains("++"));
-    exec(&program, &out);
+    exec_with_swift_header_retry(&program, &out);
 }
 
 // ---------- libtool ----------
@@ -1810,11 +2840,14 @@ fn plutil_mode(argv: &[String]) -> ! {
         exit(1);
     }
     match &output {
-        Some(p) => {
+        Some(p) if p != "-" => {
             if let Err(e) = std::fs::write(p, &bytes) {
                 eprintln!("plutil: write {p}: {e}");
                 exit(1);
             }
+        }
+        Some(_) => {
+            let _ = std::io::stdout().write_all(&bytes);
         }
         None => match &input {
             Some(p) if p != "-" => {
@@ -1950,6 +2983,415 @@ fn delete_path(value: &mut plist::Value, keys: &[&str]) {
 
 // ---------- swiftc ----------
 
+/// Whether a failed swiftc run should be retried with formal C++
+/// interoperability enabled: the first (plain) run failed because a
+/// required Clang module needs C++ (`requires cplusplus`), is
+/// missing entirely, or was built in Objective-C mode and failed on
+/// C++-only content (a libc++ header such as <functional> that only
+/// exists on the C++ search path, or a `namespace` keyword). Never
+/// retry when an interop mode is already set.
+fn should_retry_cxx_interop(argv: &[String], diagnostics: &str) -> bool {
+    if argv.iter().any(|a| {
+        a.starts_with("-cxx-interoperability-mode")
+            || a == "-enable-experimental-cxx-interop"
+    }) {
+        return false;
+    }
+    if diagnostics.contains("requires feature 'cplusplus'")
+        || diagnostics.contains("missing required module")
+        || diagnostics.contains("unknown type name 'namespace'")
+    {
+        return true;
+    }
+    // '<name>' file not found where <name> is a libc++ header of the
+    // target SDK: the module was searched in C mode, where the
+    // c++/v1 directory is not on the header path.
+    let mut sdk_cpp_dir: Option<PathBuf> = None;
+    let mut j = 0;
+    while j < argv.len() {
+        if argv[j] == "-sdk" {
+            if let Some(v) = argv.get(j + 1) {
+                sdk_cpp_dir = Some(PathBuf::from(v).join("usr/include/c++/v1"));
+            }
+            break;
+        }
+        if let Some(v) = argv[j].strip_prefix("-sdk=") {
+            sdk_cpp_dir = Some(PathBuf::from(v).join("usr/include/c++/v1"));
+            break;
+        }
+        j += 1;
+    }
+    const FALLBACK_STDLIB: &[&str] = &[
+        "functional", "chrono", "string", "vector", "memory", "optional", "algorithm",
+        "type_traits", "utility", "tuple", "variant", "array", "map", "set",
+        "unordered_map", "unordered_set", "sstream", "fstream", "iostream",
+        "stdexcept", "limits", "cmath", "cstdint", "bit",
+    ];
+    let mut rest = diagnostics;
+    while let Some(pos) = rest.find("' file not found") {
+        let before = &rest[..pos];
+        if let Some(open) = before.rfind('\'') {
+            let name = &before[open + 1..];
+            if !name.contains('.') && !name.contains('/') {
+                let is_stdlib = match &sdk_cpp_dir {
+                    Some(dir) => dir.join(name).is_file(),
+                    None => FALLBACK_STDLIB.contains(&name),
+                };
+                if is_stdlib {
+                    return true;
+                }
+            }
+        }
+        rest = &rest[pos + 1..];
+    }
+    false
+}
+
+/// Does `diagnostics` contain an error located in the generated
+/// header named `base_name` (`<base>:<line>:<col>: error:`)?
+fn diagnostics_blame_swift_header(diagnostics: &str, base_name: &str) -> bool {
+    let needle = format!("{base_name}:");
+    let mut start = 0usize;
+    while let Some(pos) = diagnostics[start..].find(&needle) {
+        let after = &diagnostics[start + pos + needle.len()..];
+        let b = after.as_bytes();
+        let mut idx = 0usize;
+        let mut digits = 0usize;
+        while idx < b.len() && b[idx].is_ascii_digit() {
+            idx += 1;
+            digits += 1;
+        }
+        if digits > 0 && idx < b.len() && b[idx] == b':' {
+            idx += 1;
+            let mut digits2 = 0usize;
+            while idx < b.len() && b[idx].is_ascii_digit() {
+                idx += 1;
+                digits2 += 1;
+            }
+            if digits2 > 0 && after[idx..].starts_with(": error:") {
+                return true;
+            }
+        }
+        start += pos + needle.len();
+    }
+    false
+}
+
+/// Run swiftc, forwarding its output. If the plain run fails solely
+/// because a C++-requiring Clang module is needed, retry with
+/// formal C++ interoperability (Xcode enables it only for targets
+/// that need it; enabling it unconditionally breaks generated
+/// Swift headers for downstream plain consumers). The formal retry
+/// first parses dependency *-Swift.h headers for real (downstream
+/// ObjC types such as EXManifestsManifest live there); only if
+/// that fails does it iteratively remap to empty exactly the
+/// dependency headers blamed in the diagnostics (e.g.
+/// ExpoModulesCore-Swift.h, whose all-public projection does not
+/// parse in C++ mode), with a final narrow+empty-all fallback.
+fn exec_swiftc_with_cxx_retry(argv: Vec<String>) -> ! {
+    use std::io::Write as _;
+    let program = resolve_swiftc();
+    let run = |args: &[String]| -> std::process::Output {
+        match Command::new(&program).args(args).output() {
+            Ok(output) => output,
+            Err(e) => {
+                eprintln!("{program}: failed to exec: {e}");
+                exit(127);
+            }
+        }
+    };
+    let forward_and_exit = |output: &std::process::Output| -> ! {
+        let _ = std::io::stdout().write_all(&output.stdout);
+        let _ = std::io::stderr().write_all(&output.stderr);
+        exit(output.status.code().unwrap_or(1));
+    };
+    let first = run(&argv);
+    if first.status.success() {
+        forward_and_exit(&first);
+    }
+    let mut diagnostics = String::from_utf8_lossy(&first.stderr).to_string();
+    diagnostics.push_str(&String::from_utf8_lossy(&first.stdout));
+    if should_retry_cxx_interop(&argv, &diagnostics) {
+        // The retry's importer runs in C++ mode and parses the
+        // previously generated Swift header (from an earlier plain
+        // or experimental compile), whose declarations are not
+        // ordered for C++ parsing — that parse fails before swiftc
+        // can regenerate the header. Delete the stale generated
+        // header first; the formal compile regenerates it.
+        let delete_stale = || {
+            let mut victims: Vec<PathBuf> = Vec::new();
+            let mut k = 0;
+            while k < argv.len() {
+                let victim: Option<String> = if argv[k] == "-emit-objc-header-path" {
+                    argv.get(k + 1).cloned()
+                } else if let Some(v) =
+                    argv[k].strip_prefix("-emit-objc-header-path=")
+                {
+                    Some(v.to_string())
+                } else {
+                    None
+                };
+                if let Some(path) = victim {
+                    victims.push(PathBuf::from(path));
+                }
+                k += 1;
+            }
+            // The importer may pick up a stale copy of the generated
+            // header from the products "Swift Compatibility Header"
+            // dir (copied there by an earlier build) instead of the
+            // emit path above. Remove same-basename copies found in
+            // the invocation's include dirs (one level deep).
+            let base_name: Option<std::ffi::OsString> = victims
+                .first()
+                .and_then(|f| f.file_name().map(|s| s.to_os_string()));
+            if let Some(base) = &base_name {
+                    let mut include_dirs: Vec<PathBuf> = Vec::new();
+                    let mut k = 0;
+                    while k < argv.len() {
+                        if argv[k] == "-I" {
+                            if let Some(v) = argv.get(k + 1) {
+                                include_dirs.push(PathBuf::from(v));
+                            }
+                            k += 2;
+                            continue;
+                        }
+                        if let Some(v) = argv[k].strip_prefix("-I") {
+                            if !v.is_empty() {
+                                include_dirs.push(PathBuf::from(v));
+                            }
+                        }
+                        k += 1;
+                    }
+                    for dir in &include_dirs {
+                        let direct = dir.join(base);
+                        if direct.is_file() && !victims.contains(&direct) {
+                            victims.push(direct);
+                        }
+                        if let Ok(entries) = std::fs::read_dir(dir) {
+                            for entry in entries.flatten() {
+                                let cand = entry.path().join(base);
+                                if cand.is_file() && !victims.contains(&cand) {
+                                    victims.push(cand);
+                                }
+                                // One more level: products layout is
+                                // <Target>/Swift Compatibility Header/<name>.h
+                                if let Ok(subentries) =
+                                    std::fs::read_dir(entry.path())
+                                {
+                                    for sub in subentries.flatten() {
+                                        let cand2 = sub.path().join(base);
+                                        if cand2.is_file()
+                                            && !victims.contains(&cand2)
+                                        {
+                                            victims.push(cand2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
+            for victim in &victims {
+                let _ = std::fs::remove_file(victim);
+            }
+        };
+        delete_stale();
+        let mut retry_argv = argv.clone();
+        retry_argv.push("-cxx-interoperability-mode=default".to_string());
+        // First formal retry keeps the default (all-public) header
+        // projection, exactly like Xcode: same-target C++ bridges
+        // (e.g. NitroImage's nitrogen SpecSwift headers) consume the
+        // full generated header and fail against the narrow
+        // projection ("Swift class ... cannot be represented in
+        // C++"). The narrow projection is reserved for the empty-
+        // overlay fallback below, where dependency headers are not
+        // parsed at all and only this compile's own generated header
+        // needs to stay parseable for downstream C++ consumers.
+        {
+            let cxx_std = env::var("XCBUILD_SWIFT_CXX_STD")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "c++20".to_string());
+            retry_argv.push("-Xcc".to_string());
+            retry_argv.push(format!("-std={cxx_std}"));
+        }
+        // Generated Swift headers of dependencies (e.g.
+        // ExpoModulesCore-Swift.h) do not always parse in C++ mode
+        // (helpers used before declaration, template forward
+        // declarations colliding with concrete definitions).
+        // Remapping a header to empty lets the Swift compile
+        // proceed (Swift APIs come from the .swiftmodule), but
+        // ObjC types declared in it (EXManifestsManifest,
+        // EXUpdatesExternalInterfaceDelegate) become unknown — so
+        // empty only the headers the previous attempt actually
+        // blamed in its diagnostics, iteratively. Collect the
+        // candidate dependency headers first.
+        let swift_headers: Vec<PathBuf> = {
+            let own_header_name: Option<String> = argv
+                .windows(2)
+                .find(|w| w[0] == "-module-name")
+                .map(|w| format!("{}-Swift.h", w[1]));
+            let mut include_dirs: Vec<PathBuf> = Vec::new();
+            let mut k = 0;
+            while k < argv.len() {
+                if argv[k] == "-I" || argv[k] == "-F" {
+                    if let Some(v) = argv.get(k + 1) {
+                        include_dirs.push(PathBuf::from(v));
+                    }
+                    k += 2;
+                    continue;
+                }
+                for prefix in ["-I", "-F"] {
+                    if let Some(v) = argv[k].strip_prefix(prefix) {
+                        if !v.is_empty() {
+                            include_dirs.push(PathBuf::from(v));
+                        }
+                    }
+                }
+                k += 1;
+            }
+            let mut swift_headers: Vec<PathBuf> = Vec::new();
+            let consider = |cand: PathBuf, list: &mut Vec<PathBuf>| {
+                let is_swift_h = cand
+                    .file_name()
+                    .map(|n| n.to_string_lossy().ends_with("-Swift.h"))
+                    .unwrap_or(false);
+                let is_own = own_header_name
+                    .as_ref()
+                    .map(|own| cand.file_name().map(|n| *n == **own).unwrap_or(false))
+                    .unwrap_or(false);
+                if is_swift_h && !is_own && cand.is_file() && !list.contains(&cand) {
+                    list.push(cand);
+                }
+            };
+            for dir in &include_dirs {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            consider(p, &mut swift_headers);
+                            continue;
+                        }
+                        if p.is_dir() {
+                            // <dir>/<Sub>/*-Swift.h and
+                            // <dir>/<X>.framework/Headers/*-Swift.h
+                            let pats = [p.clone(), p.join("Headers")];
+                            for base_dir in pats {
+                                if let Ok(subs) = std::fs::read_dir(&base_dir) {
+                                    for sub in subs.flatten() {
+                                        consider(sub.path(), &mut swift_headers);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            swift_headers
+        };
+        // Build a formal-retry argv that remaps the given dependency
+        // headers to an empty file via VFS overlay.
+        let formal_with_overlay = |headers: &[PathBuf]| -> Vec<String> {
+            let mut a = retry_argv.clone();
+            if !headers.is_empty() {
+                let shadow_dir =
+                    shim_cache_dir().join("shadow-headers");
+                let empty_file = shadow_dir.join("empty-swift.h");
+                if std::fs::create_dir_all(&shadow_dir).is_ok()
+                    && std::fs::write(&empty_file, "#pragma once\n").is_ok()
+                {
+                    let esc = |s: &str| s.replace('\'', "''");
+                    let mut yaml = String::from(
+                        "{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n",
+                    );
+                    for header in headers {
+                        if let (Some(dir), Some(base)) =
+                            (header.parent(), header.file_name())
+                        {
+                            yaml.push_str(&format!(
+                                "    {{'type': 'directory', 'name': '{}', 'contents': [{{'type': 'file', 'name': '{}', 'external-contents': '{}'}}]}},\n",
+                                esc(&dir.display().to_string()),
+                                esc(&base.to_string_lossy()),
+                                esc(&empty_file.display().to_string())
+                            ));
+                        }
+                    }
+                    yaml.push_str("  ]\n}\n");
+                    let overlay_path = shadow_dir.join(format!(
+                        "retry-swifth-{}-{}.yaml",
+                        std::process::id(),
+                        headers.len()
+                    ));
+                    if std::fs::write(&overlay_path, yaml).is_ok() {
+                        a.push("-Xcc".to_string());
+                        a.push("-ivfsoverlay".to_string());
+                        a.push("-Xcc".to_string());
+                        a.push(overlay_path.display().to_string());
+                    }
+                }
+            }
+            a
+        };
+        let mut last = run(&retry_argv);
+        if last.status.success() {
+            forward_and_exit(&last);
+        }
+        // Iteratively empty only the dependency headers blamed by
+        // the previous attempt's diagnostics.
+        let mut emptied: Vec<PathBuf> = Vec::new();
+        for _ in 0..6 {
+            let mut diag = String::from_utf8_lossy(&last.stderr).to_string();
+            diag.push_str(&String::from_utf8_lossy(&last.stdout));
+            let mut fresh: Vec<PathBuf> = Vec::new();
+            for h in &swift_headers {
+                if emptied.contains(h) {
+                    continue;
+                }
+                let base = h
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !base.is_empty() && diagnostics_blame_swift_header(&diag, &base) {
+                    fresh.push(h.clone());
+                }
+            }
+            if fresh.is_empty() {
+                break;
+            }
+            emptied.extend(fresh);
+            delete_stale();
+            last = run(&formal_with_overlay(&emptied));
+            if last.status.success() {
+                forward_and_exit(&last);
+            }
+        }
+        // Final fallback: narrow projection + empty every dependency
+        // header, for failures not attributable to a specific
+        // generated header.
+        if !swift_headers.is_empty() && emptied.len() < swift_headers.len() {
+            delete_stale();
+            let mut fb = formal_with_overlay(&swift_headers);
+            // Narrow clang-header projection (like Xcode's objcxx
+            // mode): only @_expose(Cxx)/stdlib declarations are
+            // projected to C++, so the generated header stays small
+            // and parseable downstream. The default all-public
+            // projection emits free functions referencing
+            // not-yet-declared _impl classes, which then fail to
+            // parse in downstream C++-mode compiles.
+            fb.push("-Xfrontend".to_string());
+            fb.push(
+                "-clang-header-expose-decls=has-expose-attr-or-stdlib".to_string(),
+            );
+            last = run(&fb);
+            if last.status.success() {
+                forward_and_exit(&last);
+            }
+        }
+        forward_and_exit(&last);
+    }
+    forward_and_exit(&first);
+}
+
 fn resolve_swiftc() -> String {
     if let Ok(p) = env::var("SWIFT_BIN") {
         if !p.is_empty() {
@@ -1972,6 +3414,418 @@ fn resolve_swiftc() -> String {
         }
     }
     "swiftc".to_string()
+}
+
+/// Persistent cache directory for shim artifacts that should survive a WSL
+/// restart: `$XCBUILD_CACHE_DIR`, else `$XDG_CACHE_HOME/xcbuild/shim`, else
+/// `~/.cache/xcbuild/shim`, else the temporary directory.
+fn shim_cache_dir() -> std::path::PathBuf {
+    if let Ok(dir) = env::var("XCBUILD_CACHE_DIR") {
+        return std::path::PathBuf::from(dir);
+    }
+    if let Ok(dir) = env::var("XDG_CACHE_HOME") {
+        return std::path::Path::new(&dir).join("xcbuild/shim");
+    }
+    if let Ok(home) = env::var("HOME") {
+        return std::path::Path::new(&home).join(".cache/xcbuild/shim");
+    }
+    env::temp_dir().join("xcbuild-shim")
+}
+
+// ---------- forward-declared ObjC classes ----------
+//
+// Linux swiftc imports an Objective-C class that a module only *forward*
+// declares (`@class Foo;`, no `@interface Foo` anywhere in the module's
+// headers) as an opaque type, and silently drops every method whose signature
+// uses `Foo *` — including initializers. macOS's importer instead maps the
+// type to `AnyObject`, so the call sites that pass a Swift `@objc(Foo)` class
+// still type-check. Expo SDK's `EXReactRootViewFactory.h` relies on that
+// (`@class EXReactDelegate;` while `EXReactDelegate` is only the `@objc` name
+// of a Swift class in another pod), and the dropped initializer surfaces as
+// "incorrect argument labels in call" for `ExpoReactNativeFactory.swift`.
+//
+// Emulate the macOS behavior for the Clang importer: rewrite uses of those
+// classes to `id` in rewritten header copies, but only for classes that a
+// Swift module on the include path actually implements (its generated
+// `*-Swift.h` declares them), so a class that merely lives in a header this
+// scan did not read keeps its real type. The rewrite is per-compile only
+// (ObjC compiles still see the original headers) and the ABI is unchanged —
+// `id` and `Foo *` are the same pointer type.
+
+/// Names declared with `@interface` in any of the module's headers.
+fn objc_interface_names(headers: &[String]) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for text in headers {
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("@interface ") {
+            let after = &rest[at + "@interface ".len()..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            if end > 0 {
+                names.insert(after[..end].to_string());
+            }
+            rest = &after[end..];
+        }
+    }
+    names
+}
+
+/// `umbrella header "X.h"` names from a module map.
+fn umbrella_header_names(contents: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = contents;
+    while let Some(at) = rest.find("umbrella header \"") {
+        let after = &rest[at + "umbrella header \"".len()..];
+        match after.find('"') {
+            Some(end) => {
+                names.push(after[..end].to_string());
+                rest = &after[end + 1..];
+            }
+            None => break,
+        }
+    }
+    names
+}
+
+/// Header names a module map lists explicitly (`header "X.h"` as well as
+/// `umbrella header "X.h"`). Clang module maps for CocoaPods prebuilts lists
+/// every header, so this is how the scan learns which classes exist.
+fn module_map_header_names(contents: &str) -> Vec<String> {
+    let mut names = umbrella_header_names(contents);
+    let mut rest = contents;
+    while let Some(at) = rest.find("header \"") {
+        let after = &rest[at + "header \"".len()..];
+        match after.find('"') {
+            Some(end) => {
+                names.push(after[..end].to_string());
+                rest = &after[end + 1..];
+            }
+            None => break,
+        }
+    }
+    names
+}
+
+/// Objective-C classes *implemented* by Swift in a generated `*-Swift.h`:
+/// the class interface is preceded by the `SWIFT_CLASS(...)`/
+/// `SWIFT_CLASS_NAMED(...)` attribute macro.
+fn swift_implemented_classes(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if !(trimmed.starts_with("SWIFT_CLASS(") || trimmed.starts_with("SWIFT_CLASS_NAMED(")) {
+            continue;
+        }
+        for follow in lines.iter().skip(index + 1).take(2) {
+            let follow = follow.trim_start();
+            if !follow.starts_with("@interface ") {
+                continue;
+            }
+            let after = &follow["@interface ".len()..];
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            if end > 0 {
+                names.push(after[..end].to_string());
+            }
+            break;
+        }
+    }
+    names
+}
+
+fn swift_shadow_imports(contents: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for marker in ["#import \"", "#include \"", "#import <", "#include <"] {
+        let terminator = if marker.ends_with('<') { '>' } else { '"' };
+        let mut rest = contents;
+        while let Some(at) = rest.find(marker) {
+            let after = &rest[at + marker.len()..];
+            match after.find(terminator) {
+                Some(end) => {
+                    names.push(after[..end].to_string());
+                    rest = &after[end + 1..];
+                }
+                None => break,
+            }
+        }
+    }
+    names
+}
+
+/// Replace pointer uses of Objective-C classes that the module only forward
+/// declares *and* that a Swift module implements (its generated `*-Swift.h`
+/// declares them). The declarations themselves are kept — they are harmless
+/// and other headers may rely on them being in scope. Returns `None` when
+/// nothing needs rewriting.
+fn rewrite_forward_classes(
+    contents: &str,
+    known: &std::collections::HashSet<String>,
+    swift_classes: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let mut forward: Vec<String> = Vec::new();
+    let mut rest = contents;
+    while let Some(at) = rest.find("@class ") {
+        let start = at + "@class ".len();
+        let end = match rest[start..].find(';') {
+            Some(end) => start + end,
+            None => break,
+        };
+        for part in rest[start..end].split(',') {
+            let name = part.trim();
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                forward.push(name.to_string());
+            }
+        }
+        rest = &rest[end..];
+    }
+
+    let opaque: Vec<String> = forward
+        .iter()
+        .filter(|name| !known.contains(*name) && swift_classes.contains(*name))
+        .cloned()
+        .collect();
+    if opaque.is_empty() {
+        return None;
+    }
+
+    let mut rewritten = contents.to_string();
+    for name in &opaque {
+        rewritten = rewritten.replace(&format!("{name} *"), "id ");
+        rewritten = rewritten.replace(&format!("{name}*"), "id ");
+    }
+
+    Some(rewritten)
+}
+
+/// Resolve a header name (an umbrella header or a quoted import) the way the
+/// Clang importer does: absolute, then relative to the importer, then the
+/// `-I` directories.
+fn swift_shadow_resolve(name: &str, parent: Option<&std::path::Path>, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    if name.starts_with('/') {
+        let path = std::path::PathBuf::from(name);
+        return path.is_file().then_some(path);
+    }
+    if let Some(parent) = parent {
+        let path = parent.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    for dir in dirs {
+        let path = dir.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Put rewritten copies of headers that use forward-declared-only ObjC classes
+/// ahead of the header maps and `-I` directories, for the Clang importer only.
+fn swift_forward_class_shadow(out: &mut Vec<String>) {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let mut module_maps: Vec<PathBuf> = Vec::new();
+    let mut include_dirs: Vec<PathBuf> = Vec::new();
+    let mut i = 0;
+    while i < out.len() {
+        if out[i] == "-Xcc" {
+            if let Some(value) = out.get(i + 1) {
+                if let Some(path) = value.strip_prefix("-fmodule-map-file=") {
+                    module_maps.push(PathBuf::from(path));
+                } else if value == "-fmodule-map-file" {
+                    if let Some(path) = out.get(i + 2) {
+                        module_maps.push(PathBuf::from(path));
+                    }
+                } else if let Some(path) = value.strip_prefix("-I") {
+                    if !path.is_empty() {
+                        include_dirs.push(PathBuf::from(path));
+                    }
+                } else if value == "-I" {
+                    if let Some(path) = out.get(i + 2) {
+                        include_dirs.push(PathBuf::from(path));
+                    }
+                }
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    if module_maps.is_empty() || include_dirs.is_empty() {
+        return;
+    }
+
+    // Walk each module's umbrella header and its quoted imports. Headers the
+    // module map lists explicitly are only read (not traversed) so the
+    // "which classes exist" set is complete without walking every dependency.
+    let mut queue: Vec<(PathBuf, String)> = Vec::new();
+    let mut listed_texts: Vec<String> = Vec::new();
+    for module_map in &module_maps {
+        let contents = match std::fs::read_to_string(module_map) {
+            Ok(contents) => contents,
+            Err(_) => continue,
+        };
+        let parent = module_map.parent().map(|path| path.to_path_buf());
+        for name in umbrella_header_names(&contents) {
+            if let Some(path) = swift_shadow_resolve(&name, parent.as_deref(), &include_dirs) {
+                queue.push((path, name));
+            }
+        }
+        for name in module_map_header_names(&contents) {
+            // Generated Swift headers only declare Swift-owned classes; they
+            // are not the module's Objective-C surface.
+            if name.ends_with("-Swift.h") {
+                continue;
+            }
+            if let Some(path) = swift_shadow_resolve(&name, parent.as_deref(), &include_dirs) {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    listed_texts.push(text);
+                }
+            }
+        }
+    }
+
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut headers: Vec<(String, PathBuf, String)> = Vec::new(); // import name, path, contents
+    let mut depth = 0;
+    while !queue.is_empty() && depth < 4 {
+        let mut next: Vec<(PathBuf, String)> = Vec::new();
+        for (path, name) in queue.drain(..) {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let contents = match std::fs::read_to_string(&path) {
+                Ok(contents) => contents,
+                Err(_) => continue,
+            };
+            for imported in swift_shadow_imports(&contents) {
+                if let Some(resolved) = swift_shadow_resolve(&imported, path.parent(), &include_dirs) {
+                    next.push((resolved, imported));
+                }
+            }
+            headers.push((name, path, contents));
+        }
+        queue = next;
+        depth += 1;
+    }
+
+    let mut texts: Vec<String> = headers.iter().map(|(_, _, text)| text.clone()).collect();
+    texts.extend(listed_texts);
+    let known = objc_interface_names(&texts);
+
+    // Objective-C classes implemented by Swift modules on the include path:
+    // their generated `<Module>-Swift.h` declares them. Only these are
+    // rewritten, so a class that merely lives in a header this scan did not
+    // read (RN's `RCTDevMenuConfiguration`, say) is never degraded to `id`.
+    let mut swift_classes: HashSet<String> = HashSet::new();
+    for dir in &include_dirs {
+        if dir.file_name().and_then(|name| name.to_str()) != Some("Swift Compatibility Header") {
+            continue;
+        }
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let is_swift_header = entry
+                .file_name()
+                .to_str()
+                .map(|name| name.ends_with("-Swift.h"))
+                .unwrap_or(false);
+            if !is_swift_header {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(entry.path()) {
+                for name in swift_implemented_classes(&text) {
+                    swift_classes.insert(name);
+                }
+            }
+        }
+    }
+
+    let mut rewritten: Vec<(String, PathBuf, String)> = Vec::new();
+    for (name, path, contents) in &headers {
+        if let Some(updated) = rewrite_forward_classes(contents, &known, &swift_classes) {
+            rewritten.push((name.clone(), path.clone(), updated));
+        }
+    }
+    if rewritten.is_empty() {
+        return;
+    }
+
+    let mut digest_source = String::new();
+    for (name, _, contents) in &headers {
+        digest_source.push_str(name);
+        digest_source.push('\n');
+        digest_source.push_str(contents);
+        digest_source.push('\n');
+    }
+    // The rewritten set is part of the cache key, so a change in the rewrite
+    // rules never reuses a directory holding stale copies.
+    for (name, _, _) in &rewritten {
+        digest_source.push_str("rewrite:");
+        digest_source.push_str(name);
+        digest_source.push('\n');
+    }
+    let digest: String = sha1_bytes(digest_source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let root = shim_cache_dir().join(format!("forward-classes-{digest}"));
+
+    // Quoted imports are resolved relative to the importing header first, so
+    // an earlier `-I` cannot shadow them: map the original paths to the
+    // rewritten copies with a VFS overlay instead.
+    let mut overlay = String::from(
+        "{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n",
+    );
+    let mut entries: Vec<String> = Vec::new();
+    for (name, path, contents) in &rewritten {
+        if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+            continue;
+        }
+        let target = root.join(name);
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::read_to_string(&target) {
+            Ok(existing) if existing == *contents => {}
+            _ => {
+                let _ = std::fs::write(&target, contents);
+            }
+        }
+        let escaped = target.display().to_string().replace('\\', "\\\\").replace('\'', "\\'");
+        let mut names: Vec<PathBuf> = vec![path.clone()];
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            if canonical != *path {
+                names.push(canonical);
+            }
+        }
+        for original in names {
+            let escaped_original = original.display().to_string().replace('\\', "\\\\").replace('\'', "\\'");
+            entries.push(format!(
+                "    {{'type': 'file', 'name': '{escaped_original}', 'external-contents': '{escaped}'}}"
+            ));
+        }
+    }
+    if entries.is_empty() {
+        return;
+    }
+    overlay.push_str(&entries.join(",\n"));
+    overlay.push_str("\n  ]\n}\n");
+    let overlay_path = root.join("overlay.yaml");
+    if std::fs::write(&overlay_path, overlay).is_err() {
+        return;
+    }
+    out.push("-Xcc".to_string());
+    out.push("-ivfsoverlay".to_string());
+    out.push("-Xcc".to_string());
+    out.push(overlay_path.display().to_string());
 }
 
 fn swift_mode(argv: &[String]) -> ! {
@@ -2020,6 +3874,33 @@ fn swift_mode(argv: &[String]) -> ! {
         }
     }
 
+    // Expose <swift/bridging> to the Clang importer (Swift C++ interop
+    // headers in imported Clang modules need it; Apple's swiftc finds
+    // it via its toolchain resource include dir, Linux swiftc does not).
+    {
+        let mut sdk: Option<String> = None;
+        for a in &out {
+            if let Some(v) = a.strip_prefix("-sdk=") {
+                sdk = Some(v.to_string());
+                break;
+            }
+        }
+        if sdk.is_none() {
+            for pair in out.windows(2) {
+                if pair[0] == "-sdk" {
+                    sdk = Some(pair[1].clone());
+                    break;
+                }
+            }
+        }
+        if let Some(sdk) = sdk {
+            if let Some(include) = swift_bridging_include(&sdk) {
+                out.push("-Xcc".to_string());
+                out.push(format!("-I{}", include.display()));
+            }
+        }
+    }
+
     // Modern swiftc drivers reject `-swift-version 5.0`/`5.1` (valid
     // language modes are 4, 4.2, 5, 6): normalize X.Y (Y != 2, or X != 4)
     // to -language-mode X.
@@ -2057,6 +3938,12 @@ fn swift_mode(argv: &[String]) -> ! {
     // clang_mode): forwarded via -Xcc.
     out.push("-Xcc".to_string());
     out.push("-Wno-module-import-context".to_string());
+    // Bounds-safety macros of the Xcode 27 SDK libc headers (see
+    // POINTER_CHECK_DEFINES): the Swift importer parses the same headers.
+    for define in POINTER_CHECK_DEFINES {
+        out.push("-Xcc".to_string());
+        out.push(format!("-D{define}"));
+    }
 
     // Register pod modulemaps explicitly: Xcode's importer searches -I
     // directories for <DirName>.modulemap (e.g.
@@ -2084,20 +3971,407 @@ fn swift_mode(argv: &[String]) -> ! {
             }
             j += 1;
         }
+        // The module being compiled itself must not be registered
+        // explicitly: xcbuild handles it via search paths/overlay,
+        // and double-loading its modulemap is a redefinition error.
+        let own_module_name: Option<String> = out
+            .windows(2)
+            .find(|w| w[0] == "-module-name")
+            .map(|w| w[1].clone());
         let mut seen: Vec<String> = Vec::new();
+        // Modules already defined by -fmodule-map-file tokens present
+        // in the invocation (e.g. xcbuild registers the Products copy
+        // of ExpoModulesCore's map): registering a second copy of the
+        // same module from the Pods symlink farm is a redefinition
+        // error in the importer.
+        let mut defined_modules: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        {
+            let mut k = 0;
+            while k < out.len() {
+                let a = &out[k];
+                let map_path: Option<String> =
+                    if a == "-fmodule-map-file" {
+                        out.get(k + 1).cloned()
+                    } else if let Some(v) =
+                        a.strip_prefix("-fmodule-map-file=")
+                    {
+                        Some(v.to_string())
+                    } else {
+                        None
+                    };
+                if let Some(map_path) = map_path {
+                    seen.push(map_path.clone());
+                    for name in modulemap_module_names(Path::new(&map_path)) {
+                        defined_modules.insert(name);
+                    }
+                }
+                k += 1;
+            }
+        }
         for dir in dirs {
             let base = match Path::new(&dir).file_name() {
                 Some(b) => b.to_string_lossy().to_string(),
                 None => continue,
             };
+            if own_module_name.as_deref() == Some(base.as_str()) {
+                continue;
+            }
             let candidate = Path::new(&dir)
                 .join(format!("{base}.modulemap"));
             let candidate_str = candidate.to_string_lossy().to_string();
             if candidate.exists() && !seen.iter().any(|s| s == &candidate_str) {
+                let names = modulemap_module_names(&candidate);
+                if !names.is_empty()
+                    && names.iter().all(|n| defined_modules.contains(n))
+                {
+                    continue;
+                }
                 seen.push(candidate_str.clone());
+                for name in &names {
+                    defined_modules.insert(name.clone());
+                }
                 out.push("-Xcc".to_string());
                 out.push(format!("-fmodule-map-file={candidate_str}"));
             }
+        }
+    }
+
+    // Linux importer adaptations for mixed ObjC/C++ Swift compiles:
+    // 1. Register *.modulemap files shipped in framework Headers dirs
+    //    (the SPM driver ships clang-target and external maps there),
+    //    and prepend include dirs derived from their header paths so
+    //    textual <Module/...> includes resolve to the same files.
+    // 2. Add a textual-include farm for frameworks on the -F paths:
+    //    symlinks <Farm>/<Framework> -> <Framework>.framework/Headers.
+    //    With C++ interop the importer otherwise builds framework
+    //    modules in a second importer instance and textual headers
+    //    end up included twice ("redefinition").
+    // 3. Replace Mach-O Swift macro plugin executables referenced via
+    //    -load-plugin-executable with Linux-built replacements when
+    //    available (XCBUILD_MACRO_PLUGIN_DIR or
+    //    ~/.local/xcbuild/macro-plugins).
+    {
+        use std::collections::HashSet;
+        let mut fdirs: Vec<PathBuf> = Vec::new();
+        let mut j = 0;
+        while j < out.len() {
+            let a = &out[j];
+            if a == "-F" {
+                if let Some(v) = out.get(j + 1) {
+                    fdirs.push(PathBuf::from(v));
+                }
+                j += 2;
+                continue;
+            }
+            if let Some(v) = a.strip_prefix("-F") {
+                if !v.is_empty() {
+                    fdirs.push(PathBuf::from(v));
+                }
+            }
+            j += 1;
+        }
+        let mut prepend_global: Vec<String> = Vec::new();
+        // Shadow headers whose `#ifdef __cplusplus` branch selects a
+        // different superclass/API than the Objective-C branch: the
+        // Linux C++ importer defines __cplusplus for every module, so
+        // it sees the C++ branch where Xcode's Objective-C importer for
+        // the underlying module sees the plain branch (e.g.
+        // ExpoFabricViewObjC would suddenly inherit RCTViewComponentView
+        // and its `contentView` property collides with the Swift
+        // subclass's own stored property). Ship a patched copy guarded
+        // by `#if defined(__cplusplus) && !defined(__swift__)` (the
+        // importer defines __swift__), remapped onto the real file
+        // path(s) via a VFS overlay so file identity is preserved.
+        {
+            let mut include_dirs: Vec<PathBuf> = Vec::new();
+            let mut k = 0;
+            while k < out.len() {
+                if out[k] == "-I" {
+                    if let Some(v) = out.get(k + 1) {
+                        include_dirs.push(PathBuf::from(v));
+                    }
+                    k += 2;
+                    continue;
+                }
+                if let Some(v) = out[k].strip_prefix("-I") {
+                    if !v.is_empty() {
+                        include_dirs.push(PathBuf::from(v));
+                    }
+                }
+                k += 1;
+            }
+            let shadow_rels = ["ExpoModulesCore/ExpoFabricViewObjC.h"];
+            let mut found_paths: Vec<PathBuf> = Vec::new();
+            let mut found_content: Option<String> = None;
+            for dir in &include_dirs {
+                for rel in shadow_rels {
+                    let candidate = dir.join(rel);
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    if found_content.is_none() {
+                        if let Ok(c) = std::fs::read_to_string(&candidate) {
+                            found_content = Some(c);
+                        }
+                    }
+                    if !found_paths.contains(&candidate) {
+                        found_paths.push(candidate);
+                    }
+                }
+            }
+            if let Some(content) =
+                found_content.filter(|c| c.contains("#ifdef __cplusplus"))
+            {
+                    // Canonical guard: the Swift importer defines
+                    // __swift__, so `#ifdef __cplusplus` becomes
+                    // `#if defined(__cplusplus) && !defined(__swift__)`
+                    // (the C++ branch remains for real ObjC++ compiles,
+                    // which do not go through this shim).
+                    let kept: Vec<String> = content
+                        .lines()
+                        .map(|line| {
+                            if line.trim_start().starts_with("#ifdef __cplusplus") {
+                                "#if defined(__cplusplus) && !defined(__swift__)"
+                                    .to_string()
+                            } else {
+                                line.to_string()
+                            }
+                        })
+                        .collect();
+                    // Remap the real file path(s) to the patched copy via
+                    // a VFS overlay, preserving file identity so Clang
+                    // still dedupes multiple inclusions of the header
+                    // (a shadow copy found via a separate -I dir would
+                    // be a different file and duplicate the interface
+                    // definition).
+                    let shadow_dir =
+                        shim_cache_dir().join("shadow-headers");
+                    let shadow_file = shadow_dir.join("ExpoFabricViewObjC.h");
+                    if std::fs::create_dir_all(&shadow_dir).is_ok()
+                        && std::fs::write(&shadow_file, kept.join("\n") + "\n").is_ok()
+                    {
+                        let mut remaps: Vec<PathBuf> = Vec::new();
+                        for found in &found_paths {
+                            if !remaps.contains(found) {
+                                remaps.push(found.clone());
+                            }
+                            if let Ok(canon) = found.canonicalize() {
+                                if !remaps.contains(&canon) {
+                                    remaps.push(canon);
+                                }
+                            }
+                        }
+                        let esc = |s: &str| s.replace('\'', "''");
+                        let mut yaml = String::from(
+                            "{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n",
+                        );
+                        for real in &remaps {
+                            if let (Some(dir), Some(base)) =
+                                (real.parent(), real.file_name())
+                            {
+                                yaml.push_str(&format!(
+                                    "    {{'type': 'directory', 'name': '{}', 'contents': [{{'type': 'file', 'name': '{}', 'external-contents': '{}'}}]}},\n",
+                                    esc(&dir.display().to_string()),
+                                    esc(&base.to_string_lossy()),
+                                    esc(&shadow_file.display().to_string())
+                                ));
+                            }
+                        }
+                        yaml.push_str("  ]\n}\n");
+                        let overlay_path = shadow_dir
+                            .join(format!("overlay-{}.yaml", std::process::id()));
+                        if std::fs::write(&overlay_path, yaml).is_ok() {
+                            out.push("-Xcc".to_string());
+                            out.push("-ivfsoverlay".to_string());
+                            out.push("-Xcc".to_string());
+                            out.push(overlay_path.display().to_string());
+                        }
+                    }
+            }
+        }
+        let farm_base = shim_cache_dir().join("framework-include");
+        let mut farm_used = false;
+        let mut seen_maps: HashSet<String> = HashSet::new();
+        for fdir in &fdirs {
+            let entries = match std::fs::read_dir(fdir) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if !fname.ends_with(".framework") {
+                    continue;
+                }
+                let headers = path.join("Headers");
+                if !headers.is_dir() {
+                    continue;
+                }
+                let stem = fname.trim_end_matches(".framework");
+                if std::fs::create_dir_all(&farm_base).is_ok() {
+                    let link = farm_base.join(stem);
+                    if std::fs::symlink_metadata(&link).is_err() {
+                        #[cfg(unix)]
+                        let _ = std::os::unix::fs::symlink(&headers, &link);
+                        #[cfg(windows)]
+                        let _ = std::os::windows::fs::symlink_dir(&headers, &link);
+                    }
+                    farm_used = true;
+                }
+                if let Ok(hentries) = std::fs::read_dir(&headers) {
+                    for hentry in hentries.flatten() {
+                        let hpath = hentry.path();
+                        let hname = hentry.file_name().to_string_lossy().to_string();
+                        if !hname.ends_with(".modulemap") || hname == "module.modulemap" {
+                            continue;
+                        }
+                        let hstr = hpath.to_string_lossy().to_string();
+                        if seen_maps.insert(hstr.clone()) {
+                            if let Ok(content) = std::fs::read_to_string(&hpath) {
+                                for line in content.lines() {
+                                    let line = line.trim();
+                                    if let Some(rest) = line.strip_prefix("header \"") {
+                                        if let Some(end) = rest.find('"') {
+                                            let hp = Path::new(&rest[..end]);
+                                            if hp.is_absolute() {
+                                                if let Some(parent) =
+                                                    hp.parent().and_then(|p| p.parent())
+                                                {
+                                                    let tok = format!(
+                                                        "-I{}",
+                                                        parent.display()
+                                                    );
+                                                    if !prepend_global.contains(&tok) {
+                                                        prepend_global.push(tok);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            out.push("-Xcc".to_string());
+                            out.push(format!("-fmodule-map-file={}", hstr));
+                        }
+                    }
+                }
+            }
+        }
+        if farm_used {
+            out.push("-Xcc".to_string());
+            out.push(format!("-I{}", farm_base.display()));
+        }
+        // Mach-O macro plugin replacement.
+        {
+            let mut plugin_dirs: Vec<PathBuf> = Vec::new();
+            if let Ok(v) = env::var("XCBUILD_MACRO_PLUGIN_DIR") {
+                for d in v.split(':') {
+                    if !d.is_empty() {
+                        plugin_dirs.push(PathBuf::from(d));
+                    }
+                }
+            }
+            if let Ok(home) = env::var("HOME") {
+                plugin_dirs.push(PathBuf::from(format!(
+                    "{}/.local/xcbuild/macro-plugins",
+                    home
+                )));
+            }
+            plugin_dirs.push(PathBuf::from("/root/.local/xcbuild/macro-plugins"));
+            fn magic4(p: &Path) -> [u8; 4] {
+                use std::io::Read;
+                let mut magic = [0u8; 4];
+                if let Ok(mut f) = std::fs::File::open(p) {
+                    let _ = f.read_exact(&mut magic);
+                }
+                magic
+            }
+            let is_macho = |p: &Path| -> bool {
+                matches!(
+                    magic4(p),
+                    [0xFE, 0xED, 0xFA, 0xCE]
+                        | [0xFE, 0xED, 0xFA, 0xCF]
+                        | [0xCE, 0xFA, 0xED, 0xFE]
+                        | [0xCF, 0xFA, 0xED, 0xFE]
+                        | [0xCA, 0xFE, 0xBA, 0xBE]
+                        | [0xCA, 0xFE, 0xBA, 0xBF]
+                )
+            };
+            let is_elf = |p: &Path| -> bool { magic4(p) == [0x7F, b'E', b'L', b'F'] };
+            let mut i = 0;
+            while i < out.len() {
+                let (idx, joined) = if out[i] == "-load-plugin-executable" {
+                    (i + 1, false)
+                } else if out[i].starts_with("-load-plugin-executable=") {
+                    (i, true)
+                } else {
+                    i += 1;
+                    continue;
+                };
+                if idx >= out.len() {
+                    break;
+                }
+                let token = out[idx].clone();
+                let value = if joined {
+                    token.trim_start_matches("-load-plugin-executable=")
+                        .to_string()
+                } else {
+                    token
+                };
+                if let Some(hash) = value.rfind('#') {
+                    let (path_part, module_part) = value.split_at(hash);
+                    let p = Path::new(path_part);
+                    if is_macho(p) {
+                        if let Some(base) = p.file_name() {
+                            for dir in &plugin_dirs {
+                                let cand = dir.join(base);
+                                if cand.is_file() && is_elf(&cand) {
+                                    let replacement =
+                                        format!("{}#{}", cand.display(), &module_part[1..]);
+                                    if joined {
+                                        out[idx] =
+                                            format!("-load-plugin-executable={}", replacement);
+                                    } else {
+                                        out[idx] = replacement;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+            // Load the Linux SwiftUIMacros stub explicitly when present:
+            // plugin-path discovery finds the SDK's Mach-O dylib first,
+            // which cannot load here.
+            for dir in &plugin_dirs {
+                let cand = dir.join("SwiftUIMacros");
+                if cand.is_file() && is_elf(&cand) {
+                    out.push("-load-plugin-executable".to_string());
+                    out.push(format!("{}#SwiftUIMacros", cand.display()));
+                    break;
+                }
+            }
+            // Make Linux-built replacement plugins (e.g. the SwiftUIMacros
+            // stub) discoverable by module name ahead of the SDK's Mach-O
+            // host plugins selected via the shim's -resource-dir.
+            for dir in &plugin_dirs {
+                if dir.is_dir() {
+                    out.push("-plugin-path".to_string());
+                    out.push(dir.display().to_string());
+                }
+            }
+        }
+        if !prepend_global.is_empty() {
+            let mut prefix: Vec<String> = Vec::new();
+            for inc in prepend_global {
+                prefix.push("-Xcc".to_string());
+                prefix.push(inc);
+            }
+            prefix.extend(out.iter().cloned());
+            out = prefix;
         }
     }
 
@@ -2108,36 +4382,417 @@ fn swift_mode(argv: &[String]) -> ! {
         out.push("-whole-module-optimization".to_string());
     }
 
-    exec(&resolve_swiftc(), &out);
+    // Synthesize completed modulemaps for every registered map (see
+    // synthesize_modulemap): rewrite -fmodule-map-file tokens to the
+    // completed copy and VFS-remap the original file to it so the
+    // importer's implicit discovery loads the completed content too.
+    {
+        let sdk_for_maps: Option<PathBuf> = {
+            let mut sdk: Option<PathBuf> = None;
+            let mut j = 0;
+            while j < out.len() {
+                if out[j] == "-sdk" {
+                    if let Some(v) = out.get(j + 1) {
+                        sdk = Some(PathBuf::from(v));
+                    }
+                    break;
+                }
+                if let Some(v) = out[j].strip_prefix("-sdk=") {
+                    sdk = Some(PathBuf::from(v));
+                    break;
+                }
+                j += 1;
+            }
+            sdk
+        };
+        let map_paths_in = |argv: &[String]| -> Vec<String> {
+            let mut paths: Vec<String> = Vec::new();
+            let mut j = 0;
+            while j < argv.len() {
+                let a = &argv[j];
+                if a == "-fmodule-map-file" {
+                    if let Some(v) = argv.get(j + 1) {
+                        if !paths.contains(v) {
+                            paths.push(v.clone());
+                        }
+                    }
+                    j += 2;
+                    continue;
+                }
+                if let Some(v) = a.strip_prefix("-fmodule-map-file=") {
+                    let v = v.to_string();
+                    if !paths.contains(&v) {
+                        paths.push(v);
+                    }
+                }
+                j += 1;
+            }
+            paths
+        };
+        let mut claimed: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+        let mut replacements: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut remaps: Vec<(PathBuf, String)> = Vec::new();
+        let originals = map_paths_in(&out);
+        // Headers reachable from the listed roots of >= 2 distinct
+        // modules across all registered maps are exactly the ones
+        // Linux clang captures into multiple modules (see
+        // synthesize_modulemap). Compute the set once over the union
+        // of all map directories; angle includes may resolve into
+        // any map directory (over-approximating reachability is the
+        // safe direction for contest detection).
+        let contested: std::collections::HashSet<PathBuf> = {
+            struct MapInfo {
+                dir_abs: PathBuf,
+                modules: Vec<ParsedMapModule>,
+            }
+            let mut infos: Vec<MapInfo> = Vec::new();
+            let mut nodes: std::collections::HashSet<PathBuf> =
+                std::collections::HashSet::new();
+            for orig in &originals {
+                let path = Path::new(orig);
+                if orig.contains("shadow-headers") {
+                    continue;
+                }
+                if path
+                    .components()
+                    .any(|c| c.as_os_str().to_string_lossy().ends_with(".sdk"))
+                {
+                    continue;
+                }
+                let text = match std::fs::read_to_string(path) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                let dir = match path.parent() {
+                    Some(d) => d.to_path_buf(),
+                    None => continue,
+                };
+                let modules = parse_modulemap_modules(&text);
+                if modules.is_empty() {
+                    continue;
+                }
+                let mut files: Vec<PathBuf> = Vec::new();
+                collect_header_files(&dir, 0, &mut files);
+                for f in &files {
+                    nodes.insert(canon_abs(f));
+                }
+                infos.push(MapInfo {
+                    dir_abs: canon_abs(&dir),
+                    modules,
+                });
+                if nodes.len() > 40000 {
+                    break;
+                }
+            }
+            if nodes.len() > 40000 {
+                std::collections::HashSet::new()
+            } else {
+                let mut edges: std::collections::HashMap<PathBuf, Vec<PathBuf>> =
+                    std::collections::HashMap::new();
+                for node in &nodes {
+                    let mut outs: Vec<PathBuf> = Vec::new();
+                    if let Ok(data) = std::fs::read(node) {
+                        if data.len() <= (1 << 20) {
+                            let text = String::from_utf8_lossy(&data);
+                            let parent =
+                                node.parent().unwrap_or(Path::new("")).to_path_buf();
+                            for line in text.lines() {
+                                let (inc, quoted) = match parse_include_line(line) {
+                                    Some(v) => v,
+                                    None => continue,
+                                };
+                                if quoted {
+                                    let r = canon_abs(&parent.join(inc));
+                                    if nodes.contains(&r) && !outs.contains(&r) {
+                                        outs.push(r);
+                                    }
+                                } else {
+                                    for info in &infos {
+                                        let r = canon_abs(&info.dir_abs.join(inc));
+                                        if nodes.contains(&r) && !outs.contains(&r) {
+                                            outs.push(r);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    edges.insert(node.clone(), outs);
+                }
+                let mut reachers: std::collections::HashMap<
+                    PathBuf,
+                    std::collections::HashSet<(usize, usize)>,
+                > = std::collections::HashMap::new();
+                for (mi, info) in infos.iter().enumerate() {
+                    for (modi, m) in info.modules.iter().enumerate() {
+                        let mut seen: std::collections::HashSet<PathBuf> =
+                            std::collections::HashSet::new();
+                        let mut stack: Vec<PathBuf> = Vec::new();
+                        for h in &m.headers {
+                            let p = Path::new(h);
+                            let abs = if p.is_absolute() {
+                                canon_abs(p)
+                            } else {
+                                canon_abs(&info.dir_abs.join(p))
+                            };
+                            if nodes.contains(&abs) {
+                                stack.push(abs);
+                            }
+                        }
+                        while let Some(n) = stack.pop() {
+                            if !seen.insert(n.clone()) {
+                                continue;
+                            }
+                            if let Some(es) = edges.get(&n) {
+                                for e in es {
+                                    stack.push(e.clone());
+                                }
+                            }
+                        }
+                        for n in seen {
+                            reachers.entry(n).or_default().insert((mi, modi));
+                        }
+                    }
+                }
+                reachers
+                    .into_iter()
+                    .filter(|(_, s)| s.len() >= 2)
+                    .map(|(n, _)| n)
+                    .collect()
+            }
+        };
+        for original in originals {
+            if let Some(synth) = synthesize_modulemap(
+                Path::new(&original),
+                sdk_for_maps.as_deref(),
+                &mut claimed,
+                &contested,
+            ) {
+                let synth_str = synth.display().to_string();
+                replacements.insert(original.clone(), synth_str.clone());
+                remaps.push((PathBuf::from(original), synth_str));
+            }
+        }
+        if !replacements.is_empty() {
+            let mut j = 0;
+            while j < out.len() {
+                let a = out[j].clone();
+                if a == "-fmodule-map-file" {
+                    if let Some(v) = out.get(j + 1).cloned() {
+                        if let Some(synth) = replacements.get(&v) {
+                            out[j + 1] = synth.clone();
+                        }
+                    }
+                    j += 2;
+                    continue;
+                }
+                if let Some(v) = a.strip_prefix("-fmodule-map-file=") {
+                    if let Some(synth) = replacements.get(v) {
+                        out[j] = format!("-fmodule-map-file={synth}");
+                    }
+                }
+                j += 1;
+            }
+            // VFS overlay: original map path -> synthesized content.
+            let shadow_dir =
+                shim_cache_dir().join("shadow-headers");
+            if std::fs::create_dir_all(&shadow_dir).is_ok() {
+                let esc = |s: &str| s.replace('\'', "''");
+                // Group by directory.
+                let mut by_dir: Vec<(PathBuf, Vec<(String, String)>)> = Vec::new();
+                for (orig, synth) in &remaps {
+                    let dir = orig.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                    let base = orig
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    match by_dir.iter_mut().find(|(d, _)| *d == dir) {
+                        Some((_, files)) => files.push((base, synth.clone())),
+                        None => by_dir.push((dir, vec![(base, synth.clone())])),
+                    }
+                }
+                let mut yaml = String::from(
+                    "{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n",
+                );
+                for (dir, files) in &by_dir {
+                    let contents: Vec<String> = files
+                        .iter()
+                        .map(|(base, synth)| {
+                            format!(
+                                "{{'type': 'file', 'name': '{}', 'external-contents': '{}'}}",
+                                esc(base),
+                                esc(synth)
+                            )
+                        })
+                        .collect();
+                    yaml.push_str(&format!(
+                        "    {{'type': 'directory', 'name': '{}', 'contents': [{}]}},\n",
+                        esc(&dir.display().to_string()),
+                        contents.join(", ")
+                    ));
+                }
+                yaml.push_str("  ]\n}\n");
+                let overlay_path =
+                    shadow_dir.join(format!("map-overlay-{}.yaml", std::process::id()));
+                if std::fs::write(&overlay_path, yaml).is_ok() {
+                    out.push("-Xcc".to_string());
+                    out.push("-ivfsoverlay".to_string());
+                    out.push("-Xcc".to_string());
+                    out.push(overlay_path.display().to_string());
+                }
+            }
+        }
+    }
+
+    // Emulate macOS's Clang importer for forward-declared-only ObjC classes
+    // (see swift_forward_class_shadow): Linux swiftc drops the ObjC methods
+    // that use them, which breaks Swift call sites passing the Swift class.
+    swift_forward_class_shadow(&mut out);
+
+    if let Ok(trace) = env::var("TOOLCHAIN_SHIM_TRACE") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&trace) {
+            let _ = writeln!(f, "{}", out.join("\x1f"));
+        }
+    }
+    exec_swiftc_with_cxx_retry(out);
 }
 
 // ---------- ditto (copy subset) ----------
 
+fn normalize_path_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        normalize_path_lexical(path)
+    } else {
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        normalize_path_lexical(&cwd.join(path))
+    }
+}
+
+fn relative_link_target(from_dir: &Path, to: &Path) -> PathBuf {
+    let from: Vec<_> = from_dir.components().collect();
+    let dest: Vec<_> = to.components().collect();
+    let mut i = 0;
+    while i < from.len() && i < dest.len() && from[i] == dest[i] {
+        i += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in i..from.len() {
+        out.push("..");
+    }
+    for comp in &dest[i..] {
+        out.push(comp.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+fn make_symlink(target: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+    }
+    let _ = std::fs::remove_file(dst);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, dst).map_err(|e| format!("symlink {}: {e}", dst.display()))?;
+    #[cfg(windows)]
+    {
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(target, dst)
+        }
+        .map_err(|e| format!("symlink {}: {e}", dst.display()))?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = target;
+        return Err("symlinks unsupported on this platform".to_string());
+    }
+    Ok(())
+}
+
 fn ditto_copy_entry(src: &Path, dst: &Path) -> Result<(), String> {
+    // Canonicalize the root without following a symlink AT the root
+    // itself: a symlink-to-file root must keep its own identity so
+    // its target counts as "outside the tree" and gets dereferenced.
+    let root = if src.is_dir() {
+        std::fs::canonicalize(src).unwrap_or_else(|_| absolutize_path(src))
+    } else {
+        match (src.parent(), src.file_name()) {
+            (Some(parent), Some(name)) => {
+                let parent_canon = std::fs::canonicalize(parent).unwrap_or_else(|_| absolutize_path(parent));
+                parent_canon.join(name)
+            }
+            _ => absolutize_path(src),
+        }
+    };
+    ditto_copy_entry_mapped(src, dst, &root, dst)
+}
+
+/// Copy `src` to `dst`, where `src` is the root of the copied tree
+/// (canonically `src_root`) mapped to `dst_root`. Symlinks pointing
+/// inside the tree are re-relativized to the destination tree (like
+/// Apple's ditto); symlinks pointing outside the tree are
+/// dereferenced (their file contents are copied) — CocoaPods
+/// compatibility-header scripts rely on this for the relative
+/// symlinks under Pods/Headers/Public.
+fn ditto_copy_entry_mapped(src: &Path, dst: &Path, src_root: &Path, dst_root: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?;
     let ft = meta.file_type();
     if ft.is_symlink() {
         let target = std::fs::read_link(src).map_err(|e| format!("readlink {}: {e}", src.display()))?;
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
-        let _ = std::fs::remove_file(dst);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, dst).map_err(|e| format!("symlink {}: {e}", dst.display()))?;
-        #[cfg(windows)]
-        {
-            if target.is_dir() {
-                std::os::windows::fs::symlink_dir(&target, dst)
-            } else {
-                std::os::windows::fs::symlink_file(&target, dst)
+        let joined = if target.is_absolute() {
+            target.clone()
+        } else {
+            src.parent().map(|p| p.join(&target)).unwrap_or_else(|| target.clone())
+        };
+        let resolved = std::fs::canonicalize(&joined).unwrap_or_else(|_| absolutize_path(&joined));
+        if resolved.exists() {
+            if let Ok(rel) = resolved.strip_prefix(src_root) {
+                let new_abs = absolutize_path(dst_root).join(rel);
+                let dst_parent = dst.parent().map(|p| absolutize_path(p)).unwrap_or_else(|| PathBuf::from("."));
+                let link_target = relative_link_target(&dst_parent, &new_abs);
+                return make_symlink(&link_target, dst);
             }
-            .map_err(|e| format!("symlink {}: {e}", dst.display()))?;
+            // Outside the copied tree: dereference.
+            if resolved.is_dir() {
+                return ditto_copy_entry_mapped(&resolved, dst, &resolved.clone(), dst);
+            }
+            if let Some(parent) = dst.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                }
+            }
+            // A leftover (possibly broken) symlink at dst would make
+            // fs::copy follow it and fail; remove it first.
+            if std::fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                let _ = std::fs::remove_file(dst);
+            }
+            std::fs::copy(&resolved, dst).map_err(|e| format!("copy {} -> {}: {e}", resolved.display(), dst.display()))?;
+            return Ok(());
         }
-        #[cfg(not(any(unix, windows)))]
-        {
-            return Err("symlinks unsupported on this platform".to_string());
-        }
-        return Ok(());
+        // Broken link: preserve verbatim (best effort, like ditto).
+        return make_symlink(&target, dst);
     }
     if ft.is_dir() {
         std::fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
@@ -2152,7 +4807,7 @@ fn ditto_copy_entry(src: &Path, dst: &Path) -> Result<(), String> {
                     std::fs::create_dir_all(&dp).map_err(|e| format!("mkdir {}: {e}", dp.display()))?;
                     stack.push((sp, dp));
                 } else {
-                    ditto_copy_entry(&sp, &dp)?;
+                    ditto_copy_entry_mapped(&sp, &dp, src_root, dst_root)?;
                 }
             }
         }
@@ -2160,6 +4815,9 @@ fn ditto_copy_entry(src: &Path, dst: &Path) -> Result<(), String> {
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    if std::fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = std::fs::remove_file(dst);
     }
     std::fs::copy(src, dst).map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
     Ok(())
@@ -2417,7 +5075,9 @@ fn ditto_mode(argv: &[String]) -> ! {
     }
     let src = Path::new(&positional[0]);
     let mut dst = Path::new(&positional[1]).to_path_buf();
-    let meta = std::fs::symlink_metadata(src);
+    // Follow symlinks for the dest-shape decision (a symlink-to-file
+    // source with a directory dest means "copy into the directory").
+    let meta = std::fs::metadata(src);
     match meta {
         Ok(m) if m.is_dir() && keep_parent => {
             if let Some(name) = src.file_name() {
@@ -2697,6 +5357,131 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 fn sha1_bytes(data: &[u8]) -> Vec<u8> {
     use sha1::{Digest, Sha1};
     Sha1::digest(data).to_vec()
+}
+
+/// `shasum` on macOS is a Perl script; project build scripts use it for
+/// content hashes (ExpoModulesJSI keys its xcframework cache on
+/// `shasum -a 256`). Support the forms build scripts actually use:
+/// `-a <alg>` (`-a256`/`--algorithm <alg>`), the `-b/-t/-p` flags, files
+/// or standard input, and print the usual `<hex>  <name>` lines.
+fn shasum_algorithm(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "1" | "sha1" | "sha-1" => Some("sha1"),
+        "224" | "sha224" | "sha-224" => Some("sha224"),
+        "256" | "sha256" | "sha-256" => Some("sha256"),
+        "384" | "sha384" | "sha-384" => Some("sha384"),
+        "512" | "sha512" | "sha-512" => Some("sha512"),
+        _ => None,
+    }
+}
+
+fn shasum_digest(algorithm: &str, data: &[u8]) -> String {
+    use sha2::Digest as _;
+    let hex: String = match algorithm {
+        "sha1" => {
+            use sha1::Digest as _;
+            sha1::Sha1::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        }
+        "sha224" => sha2::Sha224::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        "sha384" => sha2::Sha384::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        "sha512" => sha2::Sha512::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        _ => sha2::Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    hex
+}
+
+fn shasum_mode(argv: &[String]) -> ! {
+    let mut algorithm = "sha1";
+    let mut inputs: Vec<String> = Vec::new();
+    let mut binary_tag = "";
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if a == "-a" || a == "--algorithm" {
+            let value = argv.get(i + 1).cloned().unwrap_or_default();
+            match shasum_algorithm(&value) {
+                Some(alg) => algorithm = alg,
+                None => {
+                    eprintln!("shasum: unsupported algorithm '{value}'");
+                    exit(1);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(value) = a.strip_prefix("--algorithm=") {
+            match shasum_algorithm(value) {
+                Some(alg) => algorithm = alg,
+                None => {
+                    eprintln!("shasum: unsupported algorithm '{value}'");
+                    exit(1);
+                }
+            }
+        } else if a.starts_with("-a") && a.len() > 2 {
+            let value = &a[2..];
+            match shasum_algorithm(value) {
+                Some(alg) => algorithm = alg,
+                None => {
+                    eprintln!("shasum: unsupported algorithm '{value}'");
+                    exit(1);
+                }
+            }
+        } else if a == "-b" || a == "--binary" {
+            binary_tag = " *";
+        } else if a == "-t" || a == "--text" || a == "-p" || a == "--portable" {
+            // Accepted and ignored: the digest is identical for all modes.
+        } else {
+            inputs.push(a.clone());
+        }
+        i += 1;
+    }
+
+    let mut status = 0;
+    if inputs.is_empty() {
+        let mut data = Vec::new();
+        if std::io::stdin().read_to_end(&mut data).is_err() {
+            eprintln!("shasum: cannot read standard input");
+            exit(1);
+        }
+        println!("{}  -", shasum_digest(algorithm, &data));
+    } else {
+        for input in &inputs {
+            if input == "-" {
+                let mut data = Vec::new();
+                let _ = std::io::stdin().read_to_end(&mut data);
+                println!("{}  -", shasum_digest(algorithm, &data));
+                continue;
+            }
+            match std::fs::read(input) {
+                Ok(data) => println!(
+                    "{}{}{input}",
+                    shasum_digest(algorithm, &data),
+                    if binary_tag.is_empty() { "  " } else { binary_tag }
+                ),
+                Err(e) => {
+                    eprintln!("shasum: {input}: {e}");
+                    status = 1;
+                }
+            }
+        }
+    }
+    let _ = std::io::stdout().flush();
+    exit(status);
 }
 
 fn put_be32(out: &mut [u8], off: usize, val: u32) {
@@ -4010,6 +6795,60 @@ mod tests {
     }
 
     #[test]
+    fn relative_link_target_basic() {
+        assert_eq!(
+            relative_link_target(Path::new("/a/b/c"), Path::new("/a/x/y")),
+            PathBuf::from("../../x/y")
+        );
+        assert_eq!(
+            relative_link_target(Path::new("/a/b"), Path::new("/a/b/f.txt")),
+            PathBuf::from("f.txt")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ditto_dereferences_symlink_outside_tree() {
+        // CocoaPods Headers/Public symlinks point outside the copied
+        // file; ditto must produce a regular file with the contents.
+        let base = env::temp_dir().join(format!("toolchain-shim-ditto-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let outside = base.join("outside");
+        let public = base.join("public");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::write(outside.join("real.h"), "content\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../outside/real.h", public.join("link.h")).unwrap();
+        let dst = base.join("dest.h");
+        ditto_copy_entry(&public.join("link.h"), &dst).unwrap();
+        let meta = std::fs::symlink_metadata(&dst).unwrap();
+        assert!(meta.file_type().is_file(), "dest must be a regular file, not a symlink");
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "content\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ditto_rerelativizes_symlink_inside_tree() {
+        let base = env::temp_dir().join(format!("toolchain-shim-ditto-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_root = base.join("tree");
+        let dst_root = base.join("copied");
+        std::fs::create_dir_all(src_root.join("a")).unwrap();
+        std::fs::create_dir_all(src_root.join("b")).unwrap();
+        std::fs::write(src_root.join("b/file.txt"), "data\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../b/file.txt", src_root.join("a/link.txt")).unwrap();
+        ditto_copy_entry(&src_root, &dst_root).unwrap();
+        let copied_link = dst_root.join("a/link.txt");
+        let meta = std::fs::symlink_metadata(&copied_link).unwrap();
+        assert!(meta.file_type().is_symlink(), "in-tree link stays a symlink");
+        assert_eq!(std::fs::read_to_string(&copied_link).unwrap(), "data\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn translate_link_sysroot_platform_default() {
         let out = translate_link(&argv(&[
             "-syslibroot",
@@ -4022,6 +6861,485 @@ mod tests {
         assert_eq!(out[pos + 1], "macos");
         assert!(out.iter().any(|x| x == "-lSystem"));
         assert!(out.iter().any(|x| x == "-L/nonexistent/MacOSX.sdk/usr/lib"));
+    }
+
+    #[test]
+    fn module_implementation_name_spellings() {
+        // xcbuild spelling: -Xclang -fmodule-implementation-of -Xclang <name>
+        assert_eq!(
+            module_implementation_name(&argv(&[
+                "-Xclang",
+                "-fmodule-implementation-of",
+                "-Xclang",
+                "ExpoModulesCore",
+            ])),
+            Some("ExpoModulesCore".to_string())
+        );
+        // Joined spelling.
+        assert_eq!(
+            module_implementation_name(&argv(&["-fmodule-implementation-of=ReactCodegen"])),
+            Some("ReactCodegen".to_string())
+        );
+        // Separate-token spelling.
+        assert_eq!(
+            module_implementation_name(&argv(&["-fmodule-implementation-of", "Yoga"])),
+            Some("Yoga".to_string())
+        );
+        assert_eq!(module_implementation_name(&argv(&["-fmodules"])), None);
+    }
+
+    #[test]
+    fn map_defines_module_matches() {
+        let dir = env::temp_dir().join(format!("toolchain-shim-test-mapdef-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = dir.join("module.modulemap");
+        std::fs::write(
+            &map,
+            "module ExpoModulesCore {\n  umbrella header \"x.h\"\n}\nmodule react {\n}\nframework module UIKit {\n}\n",
+        )
+        .unwrap();
+        assert!(map_defines_module(&map, "ExpoModulesCore"));
+        assert!(map_defines_module(&map, "react"));
+        assert!(map_defines_module(&map, "UIKit"));
+        assert!(!map_defines_module(&map, "ExpoModules"));
+        assert!(!map_defines_module(&map, "ReactNativeHeaders_react"));
+        // Path form: implementation-of given as the map path itself.
+        assert!(map_defines_module(&map, &map.to_string_lossy()));
+        // Unreadable map conservatively counts as matching (kept).
+        assert!(map_defines_module(&dir.join("missing.modulemap"), "ExpoModulesCore"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn should_retry_cxx_interop_triggers() {
+        let plain = argv(&["-module-name", "ExpoModulesCore"]);
+        assert!(should_retry_cxx_interop(
+            &plain,
+            "error: module 'ExpoModulesJSI_Cxx' requires feature 'cplusplus'"
+        ));
+        assert!(should_retry_cxx_interop(
+            &plain,
+            "error: missing required modules: 'ExpoModulesJSI_Cxx', 'jsi'"
+        ));
+        // Unrelated failure: no retry.
+        assert!(!should_retry_cxx_interop(&plain, "error: cannot find type 'Foo'"));
+        // Already in interop mode: never retry.
+        let formal = argv(&["-cxx-interoperability-mode=default"]);
+        assert!(!should_retry_cxx_interop(
+            &formal,
+            "error: module 'ExpoModulesJSI_Cxx' requires feature 'cplusplus'"
+        ));
+        let exper = argv(&["-enable-experimental-cxx-interop"]);
+        assert!(!should_retry_cxx_interop(
+            &exper,
+            "error: missing required module 'jsi'"
+        ));
+        // C++ module built in C mode: libc++ header not found (the
+        // SDK c++/v1 dir is not searched), or C++ keyword in C mode.
+        assert!(should_retry_cxx_interop(
+            &plain,
+            "Null.hpp:8:10: error: 'functional' file not found\n<unknown>:0: error: could not build Objective-C module 'NitroModules'"
+        ));
+        assert!(should_retry_cxx_interop(
+            &plain,
+            "AssertFatal.h:12:1: error: unknown type name 'namespace'"
+        ));
+        // Unrelated missing headers: no retry.
+        assert!(!should_retry_cxx_interop(
+            &plain,
+            "error: 'Foo.h' file not found"
+        ));
+        assert!(!should_retry_cxx_interop(
+            &plain,
+            "error: 'some_header' file not found"
+        ));
+    }
+
+    #[test]
+    fn modulemap_module_names_lists_all() {
+        let dir = env::temp_dir().join(format!("toolchain-shim-test-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = dir.join("module.modulemap");
+        std::fs::write(
+            &map,
+            "module CoreModules {\n}\nframework module React {\n}\nmodule ReactNativeHeaders_react {\n  requires cplusplus\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            modulemap_module_names(&map),
+            vec![
+                "CoreModules".to_string(),
+                "React".to_string(),
+                "ReactNativeHeaders_react".to_string()
+            ]
+        );
+        assert!(modulemap_module_names(&dir.join("missing.modulemap")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synthesize_modulemap_promotes_shared_header() {
+        let dir = env::temp_dir().join(format!(
+            "toolchain-shim-test-synth-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |rel: &str, content: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, content).unwrap();
+        };
+        write(
+            "react/cxxstableapi/UmbrellaGuard.h",
+            "#pragma once\n#define RN_GUARD 1\n",
+        );
+        write("react/debug/flags.h", "#pragma once\n");
+        write(
+            "react/runtime/JSRuntimeFactory.h",
+            "#pragma once\nnamespace facebook::react { class JSRuntimeFactory {}; }\n",
+        );
+        // Shared header: guarded, includes only listed headers of the
+        // owning module plus stdlib -> promoted.
+        write(
+            "react/timing/primitives.h",
+            "#pragma once\n#include <react/cxxstableapi/UmbrellaGuard.h>\n#include <chrono>\nclass P {};\n",
+        );
+        // Included via an unlisted in-map header -> stays textual.
+        write(
+            "react/timing/UsesUnlisted.h",
+            "#pragma once\n#include <react/timing/primitives.h>\n",
+        );
+        // No include guard -> stays textual.
+        write(
+            "react/timing/NoGuard.h",
+            "#include <react/cxxstableapi/UmbrellaGuard.h>\n",
+        );
+        // Fragment header -> stays textual.
+        write(
+            "react/timing/Frag-inl.h",
+            "#pragma once\n#include <react/cxxstableapi/UmbrellaGuard.h>\n",
+        );
+        // A second module (yoga-like): an uncontested candidate
+        // here must not be promoted, a contested one may.
+        write("yoga/Yoga.h", "#pragma once\ntypedef int YGNode;\n");
+        write(
+            "yoga/debug/AssertFatal.h",
+            "#pragma once\n#include <yoga/Yoga.h>\nnamespace facebook::yoga { class Node; }\n",
+        );
+        write(
+            "yoga/event/event.h",
+            "#pragma once\n#include <yoga/Yoga.h>\ntypedef int YGEvent;\n",
+        );
+        let map = dir.join("module.modulemap");
+        std::fs::write(
+            &map,
+            "module ReactNativeHeaders_react {\n  header \"react/cxxstableapi/UmbrellaGuard.h\"\n  header \"react/debug/flags.h\"\n  header \"react/runtime/JSRuntimeFactory.h\"\n  export *\n}\nmodule yoga {\n  header \"yoga/Yoga.h\"\n  export *\n}\n",
+        )
+        .unwrap();
+        let mut claimed = std::collections::HashSet::new();
+        // Only contested headers (reachable from >= 2 module roots)
+        // may be promoted: primitives.h and yoga/event/event.h are
+        // contested here; AssertFatal.h is not.
+        let mut contested: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+        contested.insert(canon_abs(&dir.join("react/timing/primitives.h")));
+        contested.insert(canon_abs(&dir.join("yoga/event/event.h")));
+        let synth = synthesize_modulemap(&map, None, &mut claimed, &contested)
+            .expect("synthesis should promote primitives.h");
+        let text = std::fs::read_to_string(&synth).unwrap();
+        assert!(
+            text.contains("react/timing/primitives.h"),
+            "synth map: {text}"
+        );
+        assert!(
+            text.contains(&dir.join("react/timing/primitives.h").display().to_string()),
+            "synth header paths must be absolutized: {text}"
+        );
+        assert!(!text.contains("UsesUnlisted.h"), "synth map: {text}");
+        assert!(!text.contains("NoGuard.h"), "synth map: {text}");
+        assert!(!text.contains("Frag-inl.h"), "synth map: {text}");
+        // Uncontested candidate: blocked. Contested candidate: promoted.
+        assert!(!text.contains("AssertFatal.h"), "synth map: {text}");
+        assert!(text.contains("yoga/event/event.h"), "synth map: {text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostics_blame_swift_header_matches_error_locations() {
+        let diag = "/p/ExpoModulesCore-Swift.h:5953:53: error: incomplete result type\n/other.h:1:1: error: x\n";
+        assert!(diagnostics_blame_swift_header(diag, "ExpoModulesCore-Swift.h"));
+        assert!(!diagnostics_blame_swift_header(diag, "EXManifests-Swift.h"));
+        // Notes and warnings do not count.
+        assert!(!diagnostics_blame_swift_header(
+            "/p/ExpoModulesCore-Swift.h:10:5: note: declared here\n",
+            "ExpoModulesCore-Swift.h"
+        ));
+        assert!(!diagnostics_blame_swift_header(
+            "error: 'functional' file not found",
+            "ExpoModulesCore-Swift.h"
+        ));
+    }
+
+    #[test]
+    fn dir_contains_swift_header_detects_generated_header() {
+        let dir = env::temp_dir().join(format!(
+            "toolchain-shim-test-swiftdir-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!dir_contains_swift_header(&dir));
+        std::fs::write(dir.join("NitroImage-Swift.h"), "#pragma once\n").unwrap();
+        assert!(dir_contains_swift_header(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synthesize_modulemap_framework_excludes_libcpp() {
+        let base = env::temp_dir().join(format!(
+            "toolchain-shim-test-synthfw-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let headers = base.join("ExpoModulesJSI.framework/Headers");
+        std::fs::create_dir_all(&headers).unwrap();
+        std::fs::write(headers.join("jsi.h"), "#pragma once\n").unwrap();
+        let map = headers.join("jsi.modulemap");
+        std::fs::write(
+            &map,
+            "module jsi {\n  header \"jsi.h\"\n  export *\n}\n",
+        )
+        .unwrap();
+        let sdk = base.join("iPhoneOS.sdk");
+        let cpp = sdk.join("usr/include/c++/v1");
+        std::fs::create_dir_all(&cpp).unwrap();
+        std::fs::write(cpp.join("string"), "// no ext\n").unwrap();
+        std::fs::write(cpp.join("vector.h"), "#pragma once\n").unwrap();
+        let mut claimed = std::collections::HashSet::new();
+        let contested: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+        let synth = synthesize_modulemap(&map, Some(&sdk), &mut claimed, &contested)
+            .expect("framework map should gain libc++ excludes");
+        let text = std::fs::read_to_string(&synth).unwrap();
+        assert!(
+            text.contains(&format!(
+                "exclude header \"{}\"",
+                cpp.join("vector.h").display()
+            )),
+            "synth map: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shasum_digests_match_coreutils() {
+        // The ExpoModulesJSI xcframework cache key pipes files through
+        // `shasum -a 256`; the shim must reproduce the digest exactly.
+        assert_eq!(
+            shasum_digest("sha1", b"abc"),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            shasum_digest("sha256", b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            shasum_digest("sha512", b"abc"),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+    }
+
+    #[test]
+    fn shasum_algorithm_names() {
+        assert_eq!(shasum_algorithm("1"), Some("sha1"));
+        assert_eq!(shasum_algorithm("256"), Some("sha256"));
+        assert_eq!(shasum_algorithm("SHA-512"), Some("sha512"));
+        assert_eq!(shasum_algorithm("md5"), None);
+    }
+
+    #[test]
+    fn rewrite_forward_classes_unknown_becomes_id() {
+        // Expo's EXReactRootViewFactory.h: `@class EXReactDelegate;` with the
+        // class only defined as a Swift @objc name. Linux swiftc drops the
+        // initializer unless the pointer type is opaque.
+        let mut known = std::collections::HashSet::new();
+        known.insert("RCTRootViewFactory".to_string());
+        let mut swift_classes = std::collections::HashSet::new();
+        swift_classes.insert("EXReactDelegate".to_string());
+        let header = concat!(
+            "@class EXReactDelegate;\n",
+            "@interface EXReactRootViewFactory : RCTRootViewFactory\n",
+            "@property (nonatomic, weak, nullable) EXReactDelegate *reactDelegate;\n",
+            "- (instancetype)initWithReactDelegate:(nullable EXReactDelegate *)delegate\n",
+            "                        configuration:(RCTRootViewFactoryConfiguration *)configuration;\n",
+            "@end\n",
+        );
+        let rewritten = rewrite_forward_classes(header, &known, &swift_classes).expect("rewritten");
+        assert!(rewritten.contains("@property (nonatomic, weak, nullable) id reactDelegate;"));
+        assert!(rewritten.contains("initWithReactDelegate:(nullable id )delegate"));
+        // The declaration itself stays: other headers may rely on it.
+        assert!(rewritten.contains("@class EXReactDelegate;"));
+        assert!(rewritten.contains("@interface EXReactRootViewFactory : RCTRootViewFactory"));
+    }
+
+    #[test]
+    fn rewrite_forward_classes_keeps_declared_classes() {
+        let mut known = std::collections::HashSet::new();
+        known.insert("RCTBridge".to_string());
+        let mut swift_classes = std::collections::HashSet::new();
+        swift_classes.insert("RCTBridge".to_string());
+        let header = "@class RCTBridge;\n- (void)use:(RCTBridge *)bridge;\n";
+        assert_eq!(rewrite_forward_classes(header, &known, &swift_classes), None);
+    }
+
+    #[test]
+    fn rewrite_forward_classes_ignores_unknown_objc_classes() {
+        // A forward-declared class that no Swift module implements must keep
+        // its type: RN's RCTDevMenuConfiguration is declared in a header the
+        // scan may not have read.
+        let known = std::collections::HashSet::new();
+        let swift_classes = std::collections::HashSet::new();
+        let header = "@class RCTDevMenuConfiguration;\n- (void)menu:(RCTDevMenuConfiguration *)menu;\n";
+        assert_eq!(rewrite_forward_classes(header, &known, &swift_classes), None);
+    }
+
+    #[test]
+    fn umbrella_header_names_parsed() {
+        let map = "module Expo {\n  umbrella header \"Expo-umbrella.h\"\n  export *\n}\n";
+        assert_eq!(umbrella_header_names(map), vec!["Expo-umbrella.h".to_string()]);
+    }
+
+    #[test]
+    fn shadow_imports_include_angle_brackets() {
+        // Umbrella headers import the module's headers with angle brackets and
+        // the module-qualified path, so both spellings must be followed.
+        let text = "#import \"Local.h\"\n\
+                    #import <ExpoModulesCore/EXUIManager.h>\n\
+                    #include <React/RCTBridge.h>\n";
+        let imports = swift_shadow_imports(text);
+        assert!(imports.contains(&"Local.h".to_string()));
+        assert!(imports.contains(&"ExpoModulesCore/EXUIManager.h".to_string()));
+        assert!(imports.contains(&"React/RCTBridge.h".to_string()));
+    }
+
+    #[test]
+    fn swift_implemented_classes_requires_attribute() {
+        // Generated Swift headers declare Swift-owned classes with the
+        // SWIFT_CLASS attribute; other interfaces in those headers (e.g. a
+        // class the Swift code merely extends) must not qualify.
+        let text = "#pragma clang assume_nonnull begin\n\
+                    SWIFT_CLASS_NAMED(\"ExpoReactDelegate\")\n\
+                    @interface EXReactDelegate : NSObject\n\
+                    @end\n\
+                    @interface RCTDevMenuConfiguration : NSObject\n\
+                    @end\n";
+        let names = swift_implemented_classes(text);
+        assert_eq!(names, vec!["EXReactDelegate".to_string()]);
+    }
+    #[test]
+    fn swift_header_imports_collected() {
+        // Generated Swift headers import frameworks with `@import`; the shim
+        // registers those module maps when it disables implicit module maps.
+        let base = std::env::temp_dir().join(format!("shim-swift-imports-{}", std::process::id()));
+        let dir = base.join("Swift Compatibility Header");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ExpoModulesCore-Swift.h"),
+            "@import CoreFoundation;\n@import UIKit;\n",
+        )
+        .unwrap();
+        let argv = vec!["-I".to_string(), dir.display().to_string()];
+        let imports = swift_header_imports(&argv);
+        assert_eq!(
+            imports,
+            vec!["CoreFoundation".to_string(), "UIKit".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sdk_module_index_covers_usr_include_and_frameworks() {
+        // `@import Dispatch`/`ObjectiveC` resolve through <sdk>/usr/include
+        // (own module map or the shared one), `@import CoreFoundation` through
+        // the framework bundle.
+        let base = std::env::temp_dir().join(format!("shim-sdk-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(
+            base.join("System/Library/Frameworks/CoreFoundation.framework/Modules"),
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("System/Library/Frameworks/CoreFoundation.framework/Modules/module.modulemap"),
+            "framework module CoreFoundation {\n  umbrella header \"CoreFoundation.h\"\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(base.join("usr/include/dispatch")).unwrap();
+        std::fs::write(
+            base.join("usr/include/dispatch/module.modulemap"),
+            "module Dispatch {\n  header \"dispatch.h\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("usr/include/module.modulemap"),
+            "module Darwin { }\nmodule ObjectiveC { }\n",
+        )
+        .unwrap();
+
+        let index = sdk_module_map_index(&base.display().to_string());
+        assert_eq!(
+            index.get("CoreFoundation"),
+            Some(
+                &base
+                    .join("System/Library/Frameworks/CoreFoundation.framework/Modules/module.modulemap")
+                    .display()
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            index.get("Dispatch"),
+            Some(&base.join("usr/include/dispatch/module.modulemap").display().to_string())
+        );
+        assert_eq!(
+            index.get("ObjectiveC"),
+            Some(&base.join("usr/include/module.modulemap").display().to_string())
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sanitize_swift_header_drops_cxx_section() {
+        let input = concat!(
+            "@interface A : NSObject\n",
+            "@end\n",
+            "namespace X SWIFT_PRIVATE_ATTR SWIFT_SYMBOL_MODULE(\"X\") {\n",
+            "class SWIFT_SYMBOL(\"c:@M@X@objc(cs)B\") B;\n",
+            "} // end namespace\n",
+        );
+        let sanitized = sanitize_swift_header(input);
+        assert!(sanitized.contains("@interface A : NSObject"));
+        assert!(!sanitized.contains("SWIFT_SYMBOL_MODULE(\"X\")"));
+    }
+
+    #[test]
+    fn pointer_check_defines_expand_to_nothing() {
+        // The SDK's cdefs.h fallback branch defines these as empty macros; the
+        // command-line form must do the same.
+        assert!(!POINTER_CHECK_DEFINES.is_empty());
+        for define in POINTER_CHECK_DEFINES {
+            assert!(define.ends_with('='), "{define} must expand to nothing");
+        }
+    }
+
+    #[test]
+    fn objc_interface_names_collected() {
+        let headers = vec![
+            "@interface Foo : NSObject\n@end\n".to_string(),
+            "typedef struct { int x; } Bar;\n@interface Baz\n@end\n".to_string(),
+        ];
+        let names = objc_interface_names(&headers);
+        assert!(names.contains("Foo"));
+        assert!(names.contains("Baz"));
+        assert!(!names.contains("Bar"));
     }
 }
 
@@ -4041,6 +7359,7 @@ fn main() {
         "swift-stdlib-tool" => swift_stdlib_tool_mode(&argv),
         "plutil" => plutil_mode(&argv),
         "PlistBuddy" => plistbuddy_mode(&argv),
+        "shasum" => shasum_mode(&argv),
         "swiftc" | "swift" => swift_mode(&argv),
         "actool" => actool_mode(&argv),
         "ibtool" => ibtool_mode(&argv),

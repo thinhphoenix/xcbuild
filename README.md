@@ -173,7 +173,6 @@ Limitations (details in [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)):
 ```sh
 git clone https://github.com/thinhphoenix/xcbuild ~/src/xcbuild
 cd ~/src/xcbuild
-git submodule update --init
 cmake -Bbuild -G Ninja
 cmake --build build
 ctest --test-dir build   # 55/55
@@ -182,7 +181,9 @@ cargo build --release --manifest-path tools/sdk-extract/Cargo.toml
 ```
 
 Requirements: CMake + Ninja, clang/lld, libpng/libxml2/zlib, Rust (rustup),
-Ruby + CocoaPods (non-root user) for fixture generation. See
+Ruby + CocoaPods (non-root user) for fixture generation. Google Test is only
+needed to run the unit tests (`pacman -S gtest`, `apt install libgtest-dev`);
+without it `cmake` prints a notice and skips the tests. See
 [`docs/WSL-SETUP.md`](docs/WSL-SETUP.md) for the complete walkthrough.
 
 Keep the C++ core (compatibility fixes only); new long-lived components —

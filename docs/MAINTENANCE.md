@@ -37,6 +37,35 @@
 - Cosmetic: SDKs may be listed twice by `-showsdks` (duplicate SDK
   alias entries from the extracted tree).
 
+## Incremental builds
+
+- The `SimpleExecutor` skips invocations that are already up to date: all
+  declared outputs must exist, be no older than every declared input, and
+  have been produced by the same command — a signature over the tool,
+  its arguments, working directory and environment, recorded per target
+  in `<TARGET_TEMP_DIR>/.xcbuild-invocation-signatures`. Auxiliary files
+  (module maps, xcconfigs, response files) are only rewritten when their
+  contents change, so they no longer invalidate downstream work.
+- `XCBUILD_INCREMENTAL=0` restores the previous behavior of running every
+  invocation; `XCBUILD_INCREMENTAL_DEBUG=1` logs each skip.
+- Header dependencies are limited to the inputs a tool declares: the
+  simple executor does not consume compiler dependency info files (that
+  is the Ninja executor's mechanism). Editing a header that a tool reads
+  but does not declare as an input can therefore leave a stale output;
+  use `XCBUILD_INCREMENTAL=0` or a clean build when that matters.
+
+## Third-party source patches
+
+`patches/*.patch` holds minimal workarounds for third-party pod sources that
+the pinned Linux Swift toolchain cannot compile unmodified;
+`scripts/apply-patches.sh <project-root>` applies them (idempotent, and it
+fails loudly if a patch no longer applies) before a build. `patches/README.md`
+lists each patch with the toolchain behaviour that requires it. The first one
+bridges `expo-notifications`' delegate completion handler, which the Clang
+importer types as `@Sendable (Int) -> Void` whenever the Swift 6
+`ExpoModulesCore` module is imported from a Swift 5 target. Patches change only
+build inputs — the resulting app's behaviour and ABI are unchanged.
+
 ## Pinned versions
 
 | Component | Pin |

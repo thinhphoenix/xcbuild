@@ -15,9 +15,12 @@
 
 namespace xcexecution {
 
+class InvocationSignatures;
+
 /*
- * Simple executor that simply runs invocations in sequence. Advanced features
- * like incremental builds, dependency info, and such are not supported.
+ * Executor that runs invocations in sequence, skipping the ones whose outputs
+ * are already up to date (see SimpleExecutor.cpp); dependency info files and
+ * parallel scheduling are not supported.
  */
 class SimpleExecutor : public Executor {
 private:
@@ -46,7 +49,8 @@ public:
         libutil::Filesystem *filesystem,
         std::vector<std::string> const &executablePaths,
         std::vector<pbxbuild::Tool::Invocation> const &orderedInvocations,
-        bool createProductStructure);
+        bool createProductStructure,
+        InvocationSignatures *signatures = nullptr);
     std::pair<bool, std::vector<pbxbuild::Tool::Invocation>> buildTarget(
         process::Context const *processContext,
         process::Launcher *processLauncher,

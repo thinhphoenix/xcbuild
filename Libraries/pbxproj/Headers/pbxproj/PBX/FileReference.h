@@ -57,6 +57,8 @@ private:
     bool         _includeInIndex;
     FileEncoding _fileEncoding;
     LineEnding   _lineEnding;
+    uint32_t     _indentWidth;
+    uint32_t     _tabWidth;
 
 public:
     FileReference();
@@ -80,6 +82,10 @@ public:
     { return _fileEncoding; }
     inline LineEnding lineEnding() const
     { return _lineEnding; }
+    inline uint32_t indentWidth() const
+    { return _indentWidth; }
+    inline uint32_t tabWidth() const
+    { return _tabWidth; }
 
 protected:
     bool parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::string> *seen, bool check) override;

@@ -29,13 +29,33 @@ command -v tar >/dev/null || die "tar is required"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# The prefix is wiped on reinstall, but macro-plugins/ holds locally
+# built Linux Swift macro plugins (not shipped in the tarball) that the
+# toolchain shim rewrites Mach-O plugin references to. Preserve it.
+preserve_macro_plugins() {
+  if [ -d "$PREFIX/macro-plugins" ]; then
+    rm -rf "$TMP/macro-plugins-backup"
+    cp -a "$PREFIX/macro-plugins" "$TMP/macro-plugins-backup"
+  fi
+}
+
+restore_macro_plugins() {
+  if [ -d "$TMP/macro-plugins-backup" ]; then
+    mkdir -p "$PREFIX/macro-plugins"
+    cp -a "$TMP/macro-plugins-backup/." "$PREFIX/macro-plugins/"
+    log "preserved macro plugins in $PREFIX/macro-plugins"
+  fi
+}
+
 install_tarball() {
   local url=$1
   log "downloading $url"
   curl -fsSL --retry 3 -o "$TMP/pkg.tar.gz" "$url" || return 1
+  preserve_macro_plugins
   rm -rf "$PREFIX"
   mkdir -p "$PREFIX"
   tar -xzf "$TMP/pkg.tar.gz" -C "$PREFIX" --strip-components=1
+  restore_macro_plugins
   log "installed release tarball to $PREFIX"
 }
 
@@ -46,8 +66,9 @@ install_from_source() {
   done
   local src=$TMP/src
   git clone --depth 1 --branch "$REF" "$REPO_URL" "$src"
-  (cd "$src" && git submodule update --init)
-  cmake -S "$src" -B "$src/build" -G Ninja > "$TMP/cmake.log" 2>&1 \
+  # No submodules: unit tests use the system Google Test and are not built for
+  # installs (nothing links Google Test at runtime).
+  cmake -S "$src" -B "$src/build" -G Ninja -DBUILD_TESTING=OFF > "$TMP/cmake.log" 2>&1 \
     || { tail -n 20 "$TMP/cmake.log"; die "cmake configure failed"; }
   cmake --build "$src/build" -j"$(nproc)" > "$TMP/build.log" 2>&1 \
     || { tail -n 20 "$TMP/build.log"; die "xcbuild build failed"; }
@@ -59,6 +80,7 @@ install_from_source() {
     > "$TMP/cargo-shim.log" 2>&1 || { tail -n 20 "$TMP/cargo-shim.log"; die "toolchain-shim build failed"; }
   cargo build --release --manifest-path "$src/tools/sdk-extract/Cargo.toml" \
     > "$TMP/cargo-extract.log" 2>&1 || { tail -n 20 "$TMP/cargo-extract.log"; die "sdk-extract build failed"; }
+  preserve_macro_plugins
   rm -rf "$PREFIX"
   bash "$src/scripts/package-release.sh" \
     --repo "$src" \
@@ -66,6 +88,7 @@ install_from_source() {
     --shim-bin "$src/tools/toolchain-shim/target/release/toolchain-shim" \
     --sdk-extract-bin "$src/tools/sdk-extract/target/release/sdk-extract" \
     --stage "$PREFIX"
+  restore_macro_plugins
   log "built and installed to $PREFIX"
 }
 

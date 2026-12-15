@@ -30,10 +30,6 @@
 #include <sstream>
 #include <string>
 
-#if defined(HAVE_LINENOISE)
-#include <linenoise.h>
-#endif
-
 using libutil::Filesystem;
 using libutil::DefaultFilesystem;
 
@@ -767,23 +763,14 @@ main(int argc, char **argv)
          */
         bool keepReading = true;
         while (keepReading) {
-#if defined(HAVE_LINENOISE)
-            char *line = linenoise("Command: ");
-            if (line != nullptr) {
-                linenoiseHistoryAdd(line);
-#else
             fprintf(stdout, "Command: ");
             char line[1024];
             if (fgets(line, sizeof(line), stdin) == line) {
-#endif
                 bool mutated = false; /* Unused. */
                 success &= ProcessCommand(&filesystem, options.input(), *printFormat, *saveFormat, &root, line, &mutated, &keepReading);
             } else {
                 keepReading = false;
             }
-#if defined(HAVE_LINENOISE)
-            linenoiseFree(static_cast<void *>(line));
-#endif
         }
     }
 

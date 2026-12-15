@@ -13,7 +13,10 @@ Dispatch is by `argv[0]`, busybox-style.
 | `lipo`, `dsymutil`, `strip`, `nmedit`, `ranlib` | Passthrough to the `llvm-*` equivalents. |
 | `plutil` | `plist` crate subset: `-convert xml1/binary1`, `-lint`, `-p`, `-o`. |
 | `PlistBuddy` | Subset: `Set`/`Add`/`Delete`/`Print` colon-path commands. |
-| `actool`, `ibtool`, `codesign`, `swiftc`, `swift` | Loud stubs (exit 1) until their phases implement them. |
+| `shasum` | SHA-1/224/256/384/512 hashes (`-a <alg>`, files or stdin), matching the Perl `shasum` output build scripts parse (`shasum -a 256`). |
+| `swiftc`, `swift` | Execs Linux Swift with `-resource-dir` derived from `-sdk`, adds the SDK's `<swift/bridging>` include, normalizes `-swift-version`, maps Mach-O macro plugins to Linux builds, retries with selective `*-Swift.h` emptying / C++ interop, synthesizes missing module maps, and shadows headers whose ObjC types are only forward-declared (Linux swiftc drops the affected ObjC methods, macOS maps them to `AnyObject`). |
+| `codesign` | Real Mach-O signing: ad-hoc or `.p12` CMS, entitlements slot, `-r`/`--deep`/`-v` subsets. Thin binaries only. |
+| `actool`, `ibtool` | Environment-gated placeholders (`XCBUILD_ACTOOL_PLACEHOLDER`/`XCBUILD_IBTOOL_PLACEHOLDER`); otherwise loud stubs, since `.car`/`.nib` are proprietary formats. |
 
 ## Build & assemble a shim DEVELOPER_DIR
 

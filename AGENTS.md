@@ -55,7 +55,6 @@ relevant phase file before starting work on it.
 ## Build & smoke commands
 
 ```bash
-git submodule update --init
 cmake -Bbuild -G Ninja
 cmake --build build
 ctest --test-dir build

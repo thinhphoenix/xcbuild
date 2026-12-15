@@ -90,14 +90,24 @@ CopySwiftModules(Phase::Environment const &phaseEnvironment, Phase::Context *pha
         dittoResolver->resolve(toolContext, moduleInfo.docPath(), docOutputPath);
         moduleInfo.copiedArtifacts().push_back(docOutputPath);
 
-        /* Copy the generated header, if requested. */
-        if (moduleInfo.installHeader()) {
+        /*
+         * Copy the generated header into DerivedSources. Xcode emits
+         * it there directly; CocoaPods' per-pod script phases copy it
+         * from DERIVED_SOURCES_DIR into the products "Swift
+         * Compatibility Header" directory unconditionally, so it must
+         * exist there even when SWIFT_INSTALL_OBJC_HEADER=NO (e.g.
+         * NitroImage) — otherwise the script's ditto fails and the
+         * installed modulemap references a missing header. Only the
+         * additional framework public-headers copy below is gated on
+         * the install setting.
+         */
+        {
             std::string headerName = FSUtil::GetBaseName(moduleInfo.headerPath());
             std::string installedHeaderPath = environment.resolve("DERIVED_FILE_DIR") + "/" + headerName;
             dittoResolver->resolve(toolContext, moduleInfo.headerPath(), installedHeaderPath);
             moduleInfo.copiedArtifacts().push_back(installedHeaderPath);
 
-            if (isFramework) {
+            if (isFramework && moduleInfo.installHeader()) {
                 /*
                  * Framework consumers (including this target's own
                  * Objective-C sources) import the generated header as

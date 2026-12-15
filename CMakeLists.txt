@@ -90,22 +90,45 @@ endif ()
 include(CTest)
 
 if (BUILD_TESTING)
-  # Bundled googletest (1.8-era) declares cmake_minimum_required < 3.5,
-  # which CMake 4 rejects; allow it to configure with 3.5 policies.
-  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-  add_subdirectory(ThirdParty/googletest/googletest)
-  # The bundled googletest (1.8-era) trips -Wmaybe-uninitialized under
-  # modern GCC; demote that single warning for the third-party targets.
-  if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    target_compile_options(gtest PRIVATE -Wno-error=maybe-uninitialized)
-    target_compile_options(gtest_main PRIVATE -Wno-error=maybe-uninitialized)
+  # Use the system Google Test when available (`pacman -S gtest`,
+  # `apt install libgtest-dev`); otherwise fall back to a bundled copy under
+  # ThirdParty, and finally disable the tests with a notice. The tests are a
+  # development aid: nothing in xcbuild links against Google Test at runtime.
+  find_package(GTest QUIET)
+  if (GTest_FOUND)
+    set(XCBUILD_GTEST_LIBRARIES GTest::gtest GTest::gtest_main)
+    set(XCBUILD_GTEST_INCLUDE_DIRS "")
+  elseif (EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/googletest/googletest/CMakeLists.txt")
+    # Bundled googletest (1.8-era) declares cmake_minimum_required < 3.5,
+    # which CMake 4 rejects; allow it to configure with 3.5 policies.
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    add_subdirectory(ThirdParty/googletest/googletest)
+    # The bundled googletest trips -Wmaybe-uninitialized under modern GCC;
+    # demote that single warning for the third-party targets.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      target_compile_options(gtest PRIVATE -Wno-error=maybe-uninitialized)
+      target_compile_options(gtest_main PRIVATE -Wno-error=maybe-uninitialized)
+    endif()
+    set(XCBUILD_GTEST_LIBRARIES gtest gtest_main)
+    set(XCBUILD_GTEST_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/ThirdParty/googletest/googletest/include")
+  else ()
+    message(STATUS "Google Test not found: unit tests disabled (install gtest, e.g. pacman -S gtest)")
+    set(BUILD_TESTING OFF)
   endif()
+endif ()
 
+if (BUILD_TESTING)
   function (ADD_UNIT_GTEST LIBRARY NAME SOURCES)
     set(TARGET_NAME "test_${LIBRARY}_${NAME}")
     add_executable("${TARGET_NAME}" ${SOURCES})
-    target_link_libraries("${TARGET_NAME}" PRIVATE "${LIBRARY}" gtest gtest_main)
-    target_include_directories("${TARGET_NAME}" PRIVATE "${CMAKE_SOURCE_DIR}/ThirdParty/googletest/googletest/include")
+    target_link_libraries("${TARGET_NAME}" PRIVATE "${LIBRARY}" ${XCBUILD_GTEST_LIBRARIES})
+    if (XCBUILD_GTEST_INCLUDE_DIRS)
+      target_include_directories("${TARGET_NAME}" PRIVATE ${XCBUILD_GTEST_INCLUDE_DIRS})
+    endif()
+    # Modern Google Test headers require C++17 even though the libraries under
+    # test are built as C++11; the standard only affects the test translation
+    # units.
+    set_target_properties("${TARGET_NAME}" PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME "${TARGET_NAME}" COMMAND "${TARGET_NAME}")
   endfunction ()
 endif ()

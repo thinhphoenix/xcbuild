@@ -22,5 +22,7 @@
         DYLIB_INSTALL_NAME_BASE = "@rpath";
         INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Libs";
         SKIP_INSTALL = YES;
+        PUBLIC_HEADERS_FOLDER_PATH = "$(PRODUCT_NAME)";
+        PRIVATE_HEADERS_FOLDER_PATH = "$(PRODUCT_NAME)/PrivateHeaders";
     };
 }

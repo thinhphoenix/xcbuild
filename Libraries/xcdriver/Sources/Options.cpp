@@ -117,6 +117,16 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
         return libutil::Options::Next<std::string>(&_exportPath, args, it);
     } else if (arg == "-skipUnavailableActions") {
         return libutil::Options::Current<bool>(&_skipUnavailableActions, arg);
+    } else if (arg == "-disableAutomaticPackageResolution") {
+        return libutil::Options::Current<bool>(&_disableAutomaticPackageResolution, arg);
+    } else if (arg == "-skipPackagePluginValidation") {
+        return libutil::Options::Current<bool>(&_skipPackagePluginValidation, arg);
+    } else if (arg == "-skipMacroValidation") {
+        return libutil::Options::Current<bool>(&_skipMacroValidation, arg);
+    } else if (arg == "-resolvePackageDependencies") {
+        return libutil::Options::Current<bool>(&_resolvePackageDependencies, arg);
+    } else if (arg == "-onlyUsePackageVersionsFromResolvedFile") {
+        return libutil::Options::Current<bool>(&_onlyUsePackageVersionsFromResolvedFile, arg);
     } else if (arg == "-exportLocalizations") {
         return libutil::Options::Current<bool>(&_exportLocalizations, arg);
     } else if (arg == "-importLocalizations") {

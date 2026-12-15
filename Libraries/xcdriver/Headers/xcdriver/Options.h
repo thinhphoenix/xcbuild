@@ -94,6 +94,13 @@ private:
     std::vector<std::string>   _actions;
 
 private:
+    ext::optional<bool>        _disableAutomaticPackageResolution;
+    ext::optional<bool>        _skipPackagePluginValidation;
+    ext::optional<bool>        _skipMacroValidation;
+    ext::optional<bool>        _resolvePackageDependencies;
+    ext::optional<bool>        _onlyUsePackageVersionsFromResolvedFile;
+
+private:
     ext::optional<bool>        _exportLocalizations;
     ext::optional<bool>        _importLocalizations;
     ext::optional<std::string> _localizationPath;
@@ -228,6 +235,18 @@ public:
     { return _skipUnavailableActions.value_or(false); }
     std::vector<std::string> const &actions() const
     { return _actions; }
+
+public:
+    bool disableAutomaticPackageResolution() const
+    { return _disableAutomaticPackageResolution.value_or(false); }
+    bool skipPackagePluginValidation() const
+    { return _skipPackagePluginValidation.value_or(false); }
+    bool skipMacroValidation() const
+    { return _skipMacroValidation.value_or(false); }
+    bool resolvePackageDependencies() const
+    { return _resolvePackageDependencies.value_or(false); }
+    bool onlyUsePackageVersionsFromResolvedFile() const
+    { return _onlyUsePackageVersionsFromResolvedFile.value_or(false); }
 
 public:
     bool exportLocalizations() const

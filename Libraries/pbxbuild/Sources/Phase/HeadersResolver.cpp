@@ -14,6 +14,9 @@
 #include <pbxbuild/Tool/AuxiliaryFile.h>
 #include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
+#include <pbxsetting/Type.h>
+
+#include <algorithm>
 
 namespace Phase = pbxbuild::Phase;
 namespace Tool = pbxbuild::Tool;
@@ -45,6 +48,23 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
     std::string publicOutputDirectory = targetBuildDirectory + "/" + environment.resolve("PUBLIC_HEADERS_FOLDER_PATH");
     std::string privateOutputDirectory = targetBuildDirectory + "/" + environment.resolve("PRIVATE_HEADERS_FOLDER_PATH");
 
+    /*
+     * Non-wrapper products that define a module (CocoaPods' library pods,
+     * e.g. NitroImage or ExpoModulesCore) put their module map and
+     * umbrella header in `$(TARGET_BUILD_DIR)` — CocoaPods' own script
+     * phases `ditto` them there. The umbrella header imports the module's
+     * headers by bare name, and the importer resolves those relative to
+     * the umbrella's directory, so the headers have to sit next to it.
+     * Xcode installs a library's headers into the product directory for
+     * exactly this reason; the Headers build phase attributes (CocoaPods
+     * marks these `Project`, not `Public`) only control the wrapper
+     * `Headers/` layout, so copy every header here.
+     */
+    std::string wrapperExtension = environment.resolve("WRAPPER_EXTENSION");
+    bool copiesModuleHeaders =
+        pbxsetting::Type::ParseBoolean(environment.resolve("DEFINES_MODULE")) &&
+        (wrapperExtension == "a" || wrapperExtension == "dylib" || wrapperExtension == "so");
+
     std::vector<Tool::Input> files = Phase::File::ResolveBuildFiles(Filesystem::GetDefaultUNSAFE(), phaseEnvironment, environment, _buildPhase->files());
 
     for (Tool::Input const &file : files) {
@@ -63,6 +83,11 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
         std::vector<std::string> const &attributes = file.attributes().value_or(std::vector<std::string>());
         bool isPublic  = std::find(attributes.begin(), attributes.end(), "Public") != attributes.end();
         bool isPrivate = std::find(attributes.begin(), attributes.end(), "Private") != attributes.end();
+
+        if (copiesModuleHeaders) {
+            copyResolver->resolve(&phaseContext->toolContext(), environment, { file }, targetBuildDirectory, "CpHeader");
+            continue;
+        }
 
         std::string const &outputDirectory = (isPublic ? publicOutputDirectory : privateOutputDirectory);
 

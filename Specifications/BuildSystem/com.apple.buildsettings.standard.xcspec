@@ -269,6 +269,18 @@
             Type = String;
             DefaultValue = "";
         },
+        {
+            /*
+             * Layout of a wrapper for bundles: "shallow" keeps resources in the
+             * bundle root (iOS), "deep" uses Contents/Resources (macOS). Xcode
+             * defines it per platform; iOS projects (and script phases such as
+             * expo-updates' create-updates-resources-ios.sh) require
+             * "shallow".
+             */
+            Name = "BUNDLE_FORMAT";
+            Type = String;
+            DefaultValue = "shallow";
+        },
 
 
         /* Versioning */

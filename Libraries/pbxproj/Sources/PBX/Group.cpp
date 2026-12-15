@@ -18,7 +18,8 @@ Group::
 Group() :
     BaseGroup   (Isa(), GroupItem::Type::Group),
     _indentWidth(0),
-    _tabWidth   (0)
+    _tabWidth   (0),
+    _usesTabs   (false)
 {
 }
 
@@ -33,6 +34,7 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
 
     auto IW = unpack.coerce <plist::Integer> ("indentWidth");
     auto TW = unpack.coerce <plist::Integer> ("tabWidth");
+    auto UT = unpack.coerce <plist::Integer> ("usesTabs");
 
     if (!unpack.complete(check)) {
         fprintf(stderr, "%s", unpack.errorText().c_str());
@@ -44,6 +46,10 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
 
     if (TW != nullptr) {
         _tabWidth = TW->value();
+    }
+
+    if (UT != nullptr) {
+        _usesTabs = UT->value() != 0;
     }
 
     return true;

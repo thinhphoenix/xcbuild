@@ -42,6 +42,7 @@ does.
 ```sh
 sudo pacman -S --needed base-devel cmake ninja git clang lld llvm \
   libpng libxml2 zlib pkgconf openssl ruby podman  # podman optional
+sudo pacman -S --needed gtest   # unit tests only; optional, tests auto-skip if absent
 rustup default stable   # Rust for the extractor + toolchain shim
 ```
 
@@ -84,7 +85,6 @@ tar xzf swift-6.4.4-RELEASE-ubuntu24.04.tar.gz -C ~/swift-6.4.4-RELEASE-ubuntu24
 
 ```sh
 cd ~/src/xcbuild
-git submodule update --init
 cmake -Bbuild -G Ninja
 cmake --build build
 ctest --test-dir build   # expect 55/55

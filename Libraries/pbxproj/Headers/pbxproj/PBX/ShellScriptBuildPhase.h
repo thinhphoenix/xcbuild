@@ -24,6 +24,9 @@ private:
     std::string                    _shellScript;
     std::vector<pbxsetting::Value> _inputPaths;
     std::vector<pbxsetting::Value> _outputPaths;
+    std::vector<pbxsetting::Value> _inputFileListPaths;
+    std::vector<pbxsetting::Value> _outputFileListPaths;
+    bool                           _alwaysOutOfDate;
     bool                           _showEnvVarsInLog;
 
 public:
@@ -44,6 +47,12 @@ public:
     { return _inputPaths; }
     inline std::vector<pbxsetting::Value> const &outputPaths() const
     { return _outputPaths; }
+    inline std::vector<pbxsetting::Value> const &inputFileListPaths() const
+    { return _inputFileListPaths; }
+    inline std::vector<pbxsetting::Value> const &outputFileListPaths() const
+    { return _outputFileListPaths; }
+    inline bool alwaysOutOfDate() const
+    { return _alwaysOutOfDate; }
 
 public:
     inline bool showEnvVarsInLog() const

@@ -16,6 +16,10 @@
 #include <libutil/Filesystem.h>
 #include <libutil/FSUtil.h>
 
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
 namespace Tool = pbxbuild::Tool;
 using pbxbuild::HeaderMap;
 using pbxbuild::FileTypeResolver;
@@ -133,6 +137,19 @@ resolve(
         });
     }
 
+    /*
+     * Project headers map, keyed by each header's path relative to the project
+     * directory, as Xcode does. The map is passed to the compiler with
+     * `-iquote`, so it is searched *before* the `-I` header maps for quoted
+     * includes. Flat basename entries collide in projects that reference every
+     * dependency's sources (Pods.xcodeproj references both SDWebImage and
+     * SDWebImageWebPCoder, which each ship `Private/SDInternalMacros.h`), and
+     * the first one added would shadow the target's own header — SDWebImage's
+     * `UIImage+Transform.m` then picked WebPCoder's copy, which lacks
+     * `SD_LOG`. Only add a flat entry for names unique within the project.
+     */
+    std::string projectDirectory = FSUtil::NormalizePath(compilerEnvironment.resolve("SRCROOT"));
+    std::vector<std::pair<std::string, std::string>> projectHeaderFiles;
     for (pbxproj::PBX::FileReference::shared_ptr const &fileReference : project->fileReferences()) {
         std::string filePath = compilerEnvironment.expand(fileReference->resolve());
         pbxspec::PBX::FileType::shared_ptr fileType = FileTypeResolver::Resolve(Filesystem::GetDefaultUNSAFE(), _specManager, { pbxspec::Manager::AnyDomain() }, fileReference, filePath);
@@ -143,9 +160,31 @@ resolve(
         std::string fileName = FSUtil::GetBaseName(filePath);
         std::string fileDirectory = FSUtil::GetDirectoryName(filePath) + "/";
 
-        projectHeaders.add(fileName, fileDirectory, fileName);
+        projectHeaderFiles.push_back({ fileName, fileDirectory });
         if (includeProjectHeaders) {
             targetName.add(fileName, fileDirectory, fileName);
+        }
+    }
+
+    std::unordered_map<std::string, size_t> projectHeaderNameCounts;
+    for (std::pair<std::string, std::string> const &projectHeader : projectHeaderFiles) {
+        projectHeaderNameCounts[projectHeader.first] += 1;
+    }
+
+    for (std::pair<std::string, std::string> const &projectHeader : projectHeaderFiles) {
+        std::string const &fileName = projectHeader.first;
+        std::string const &fileDirectory = projectHeader.second;
+
+        std::string relativePath = fileName;
+        if (!projectDirectory.empty() &&
+            FSUtil::IsAbsolutePath(fileDirectory) &&
+            fileDirectory.compare(0, projectDirectory.size() + 1, projectDirectory + "/") == 0) {
+            relativePath = fileDirectory.substr(projectDirectory.size() + 1) + fileName;
+        }
+
+        projectHeaders.add(relativePath, fileDirectory, fileName);
+        if (projectHeaderNameCounts[fileName] == 1) {
+            projectHeaders.add(fileName, fileDirectory, fileName);
         }
     }
 

@@ -87,6 +87,37 @@ AppendCustomFlags(std::vector<std::string> *args, pbxsetting::Environment const 
     }
 }
 
+/*
+ * Per-file `COMPILER_FLAGS` are raw build-setting values: CocoaPods writes
+ * `COMPILER_FLAGS = "$(inherited)"` on every pod source. Expand them like any
+ * other setting and drop `$(inherited)`, which has no meaning at file scope —
+ * leaving the literal text makes clang treat it as an input path.
+ */
+static std::vector<std::string>
+ExpandedCompilerFlags(pbxsetting::Environment const &environment, Tool::Input const &input)
+{
+    std::vector<std::string> flags;
+    static std::string const inherited = "$(inherited)";
+
+    for (std::string const &flag : input.compilerFlags().value_or(std::vector<std::string>())) {
+        std::string expanded = environment.expand(pbxsetting::Value::Parse(flag));
+
+        std::string::size_type at;
+        while ((at = expanded.find(inherited)) != std::string::npos) {
+            expanded.erase(at, inherited.size());
+        }
+
+        std::string::size_type begin = expanded.find_first_not_of(" \t");
+        std::string::size_type end = expanded.find_last_not_of(" \t");
+        if (begin == std::string::npos) {
+            continue;
+        }
+        flags.push_back(expanded.substr(begin, end - begin + 1));
+    }
+
+    return flags;
+}
+
 static void
 AppendNotUsedInPrecompsFlags(std::vector<std::string> *args, pbxsetting::Environment const &environment)
 {
@@ -219,7 +250,7 @@ resolveSource(
     std::string output = resolvedOutputDirectory + "/" + outputBaseName + "." + outputExtension;
 
     ext::optional<std::string> const &dialect = (input.fileType() != nullptr ? input.fileType()->GCCDialectName() : ext::nullopt);
-    std::vector<std::string> inputArguments = input.compilerFlags().value_or(std::vector<std::string>());
+    std::vector<std::string> inputArguments = ExpandedCompilerFlags(environment, input);
 
     pbxspec::PBX::Tool::shared_ptr tool = std::static_pointer_cast <pbxspec::PBX::Tool> (_compiler);
     Tool::Environment toolEnvironment = Tool::Environment::Create(tool, environment, toolContext->workingDirectory(), { input }, { output });

@@ -21,7 +21,9 @@ FileReference() :
     GroupItem      (Isa(), GroupItem::Type::FileReference),
     _includeInIndex(false),
     _fileEncoding  (FileEncoding::Default),
-    _lineEnding    (LineEnding::Unix)
+    _lineEnding    (LineEnding::Unix),
+    _indentWidth   (0),
+    _tabWidth      (0)
 {
 }
 
@@ -40,6 +42,8 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     auto III  = unpack.coerce <plist::Boolean> ("includeInIndex");
     auto FE   = unpack.coerce <plist::Integer> ("fileEncoding");
     auto LE   = unpack.coerce <plist::Integer> ("lineEnding");
+    auto IW   = unpack.coerce <plist::Integer> ("indentWidth");
+    auto TW   = unpack.coerce <plist::Integer> ("tabWidth");
 
     if (!unpack.complete(check)) {
         fprintf(stderr, "%s", unpack.errorText().c_str());
@@ -67,6 +71,14 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
 
     if (LE != nullptr) {
         _lineEnding = static_cast<LineEnding>(LE->value());
+    }
+
+    if (IW != nullptr) {
+        _indentWidth = static_cast<uint32_t>(IW->value());
+    }
+
+    if (TW != nullptr) {
+        _tabWidth = static_cast<uint32_t>(TW->value());
     }
 
     return true;

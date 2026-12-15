@@ -63,6 +63,8 @@ private:
     std::vector<ProjectReference>      _projectReferences;
     Target::vector                     _targets;
     FileReference::vector              _fileReferences;
+    bool                               _minimizedProjectReferenceProxies;
+    int64_t                            _preferredProjectObjectVersion;
 
 public:
     Project();
@@ -119,6 +121,10 @@ public:
     { return _dataFile; }
     inline std::string const &projectFile() const
     { return _projectFile; }
+    inline bool minimizedProjectReferenceProxies() const
+    { return _minimizedProjectReferenceProxies; }
+    inline int64_t preferredProjectObjectVersion() const
+    { return _preferredProjectObjectVersion; }
     inline std::string const &basePath() const
     { return _basePath; }
 

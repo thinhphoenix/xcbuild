@@ -186,7 +186,7 @@ Create(Phase::Environment const &phaseEnvironment, pbxproj::PBX::Target::shared_
         }
     }
 
-    for (auto invocation : phaseContext.toolContext().invocations()) {
+    for (auto &invocation : phaseContext.toolContext().invocations()) {
         if (invocation.priority() >= targetLevelPhaseInsertionPoint) {
             invocation.priority() += PHASE_INVOCATION_PRIORITY_INCREMENT;
         }

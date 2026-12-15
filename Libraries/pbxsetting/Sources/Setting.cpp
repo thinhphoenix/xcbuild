@@ -48,35 +48,32 @@ Create(std::string const &key, std::string const &value)
 ext::optional<Setting> Setting::
 Parse(std::string const &string)
 {
-    size_t equal = 0;
-    size_t sqbo  = 0;
-    size_t sqbc  = 0;
-
     /*
-     * Parse conditions.
+     * Find the assignment. A condition in the name can contain an equals sign
+     * (`OTHER_CFLAGS[config=Debug] = ...`), so only an equals sign outside of
+     * a `[...]` group separates the name from the value. Brackets *in* the
+     * value are literal text: generated xcconfigs contain values such as
+     * `-DFEATURE_FLAGS="[A:false][B:true]"`, which must not be mistaken for
+     * conditions.
      */
-    std::unordered_map<std::string, std::string> conditions;
-
-    do {
-        equal = string.find('=', sqbc);
-        sqbo  = string.find('[', sqbo + 1);
-        sqbc  = string.find(']', sqbo);
-
-        if (sqbo < sqbc && equal > sqbo && equal < sqbc) {
-            size_t comma = std::string::npos;
-
-            do {
-                size_t start = (comma != std::string::npos && comma > sqbo ? comma : sqbo);
-                comma = string.find(',', start + 1);
-                equal = string.find('=', start + 1);
-                size_t end   = (comma != std::string::npos && comma < sqbc ? comma : sqbc);
-
-                std::string key   = string.substr(start + 1, equal - start - 1);
-                std::string value = string.substr(equal + 1, end - equal - 1);
-                conditions.insert({ key, value });
-            } while (comma != std::string::npos && comma < sqbc);
+    size_t equal = std::string::npos;
+    size_t offset = 0;
+    while (offset < string.size()) {
+        char character = string[offset];
+        if (character == '[') {
+            size_t close = string.find(']', offset);
+            if (close == std::string::npos) {
+                break;
+            }
+            offset = close + 1;
+            continue;
         }
-    } while (sqbo < sqbc && equal > sqbo && equal < sqbc);
+        if (character == '=') {
+            equal = offset;
+            break;
+        }
+        ++offset;
+    }
 
     /*
      * No equals is not a valid setting.
@@ -85,17 +82,55 @@ Parse(std::string const &string)
         return ext::nullopt;
     }
 
-    /*
-     * Parse setting key and value.
-     */
-    sqbo = string.find('[');
-    std::string key = string.substr(0, sqbo != std::string::npos ? sqbo : equal);
+    std::string name = string.substr(0, equal);
     std::string value = string.substr(equal + 1);
 
-    libutil::trim(key);
+    /*
+     * Parse the conditions in the name: one or more `[key=value,...]` groups
+     * between the setting name and the assignment.
+     */
+    std::unordered_map<std::string, std::string> conditions;
+
+    size_t open = name.find('[');
+    if (open != std::string::npos) {
+        size_t position = open;
+        while (position < name.size()) {
+            size_t close = name.find(']', position);
+            if (close == std::string::npos) {
+                break;
+            }
+
+            std::string group = name.substr(position + 1, close - position - 1);
+            size_t begin = 0;
+            while (begin <= group.size()) {
+                size_t end = group.find(',', begin);
+                std::string entry = group.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+
+                size_t split = entry.find('=');
+                if (split != std::string::npos) {
+                    std::string key = entry.substr(0, split);
+                    std::string conditionValue = entry.substr(split + 1);
+                    libutil::trim(key);
+                    libutil::trim(conditionValue);
+                    conditions.insert({ key, conditionValue });
+                }
+
+                if (end == std::string::npos) {
+                    break;
+                }
+                begin = end + 1;
+            }
+
+            position = close + 1;
+        }
+
+        name = name.substr(0, open);
+    }
+
+    libutil::trim(name);
     libutil::trim(value);
 
-    return Setting(key, Condition(conditions), Value::Parse(value));
+    return Setting(name, Condition(conditions), Value::Parse(value));
 }
 
 Setting Setting::

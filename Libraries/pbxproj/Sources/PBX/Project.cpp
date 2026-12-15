@@ -29,7 +29,9 @@ using libutil::FSUtil;
 Project::
 Project() :
     Object                 (Isa()),
-    _hasScannedForEncodings(false)
+    _hasScannedForEncodings(false),
+    _minimizedProjectReferenceProxies(false),
+    _preferredProjectObjectVersion(0)
 {
 }
 
@@ -82,6 +84,8 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     auto PDP  = unpack.cast <plist::String> ("projectDirPath");
     auto PR   = unpack.cast <plist::String> ("projectRoot");
     auto PRs  = unpack.cast <plist::Array> ("projectReferences");
+    auto MPRP = unpack.coerce <plist::Integer> ("minimizedProjectReferenceProxies");
+    auto POV  = unpack.coerce <plist::Integer> ("preferredProjectObjectVersion");
     auto Ts   = unpack.cast <plist::Array> ("targets");
 
     if (!unpack.complete(check)) {
@@ -150,6 +154,14 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
                 _projectReferences.push_back(projectReference);
             }
         }
+    }
+
+    if (MPRP != nullptr) {
+        _minimizedProjectReferenceProxies = MPRP->value() != 0;
+    }
+
+    if (POV != nullptr) {
+        _preferredProjectObjectVersion = POV->value();
     }
 
     if (Ts != nullptr) {
@@ -249,7 +261,7 @@ Open(Filesystem const *filesystem, std::string const &path)
     }
 
     if (OV != nullptr) {
-        if (OV->value() > 46) {
+        if (OV->value() > 54) {
             fprintf(stderr, "warning: object version %u may be unsupported\n",
                     static_cast <unsigned> (OV->value()));
         }

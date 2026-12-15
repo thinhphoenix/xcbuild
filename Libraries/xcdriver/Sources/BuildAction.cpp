@@ -7,6 +7,7 @@
  */
 
 #include <xcdriver/BuildAction.h>
+#include <xcdriver/SPMBuildAction.h>
 #include <xcdriver/Action.h>
 #include <xcdriver/Options.h>
 #include <xcexecution/NinjaExecutor.h>
@@ -337,6 +338,17 @@ Run(process::User const *user, process::Context const *processContext, process::
     /* Verify the build options are not conflicting or invalid. */
     if (!Action::VerifyBuildActions(options.actions())) {
         return -1;
+    }
+
+    /*
+     * SwiftPM packages invoked from their own directory (no project or
+     * workspace) are built by SPMBuildAction instead of the pbxproj
+     * executor. Pod script phases such as ExpoModulesJSI's
+     * build-xcframework.sh rely on this.
+     */
+    if (SPMBuildAction::IsSPMBuild(filesystem, options, processContext)) {
+        int result = SPMBuildAction::Run(user, processContext, processLauncher, filesystem, options);
+        return result == 0 ? 0 : 1;
     }
 
     /*

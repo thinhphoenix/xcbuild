@@ -90,3 +90,37 @@ TEST(Setting, Parse)
     ASSERT_NE(altcond2->condition().values().find("sdk"), altcond2->condition().values().end());
     EXPECT_EQ(altcond2->condition().values().find("sdk")->second, "ansdk*");
 }
+
+TEST(Setting, ParseBracketsInValue)
+{
+    /*
+     * Condition brackets only appear in the name. Bracketed text in the value
+     * is literal: CocoaPods generates values such as
+     * `-DWORKLETS_FEATURE_FLAGS="[A:false][B:true]"`, and treating that as a
+     * condition used to swallow the surrounding flags.
+     */
+    std::string const line = "OTHER_CFLAGS = $(inherited) -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/ReactCodegen/ReactCodegen.modulemap\" $(inherited) -DWORKLETS_FEATURE_FLAGS=\"[RUNTIME_TEST_FLAG:false][IOS_DYNAMIC_FRAMERATE_ENABLED:true]\" -DWORKLETS_VERSION=0.13.0 \"-fmodule-map-file=$(PODS_ROOT)/React-Core-prebuilt/Headers/module.modulemap\"";
+
+    ext::optional<Setting> quoting = Setting::Parse(line);
+    ASSERT_NE(quoting, ext::nullopt);
+    EXPECT_EQ(quoting->name(), "OTHER_CFLAGS");
+    EXPECT_EQ(quoting->condition().values().size(), 0);
+    /* `${VAR}` normalizes to `$(VAR)`, so compare against a parsed value. */
+    EXPECT_EQ(quoting->value(), Value::Parse("$(inherited) -fmodule-map-file=\"$(PODS_ROOT)/Headers/Public/ReactCodegen/ReactCodegen.modulemap\" $(inherited) -DWORKLETS_FEATURE_FLAGS=\"[RUNTIME_TEST_FLAG:false][IOS_DYNAMIC_FRAMERATE_ENABLED:true]\" -DWORKLETS_VERSION=0.13.0 \"-fmodule-map-file=$(PODS_ROOT)/React-Core-prebuilt/Headers/module.modulemap\""));
+
+    /* An unquoted bracket in the value is literal as well, equals signs included. */
+    ext::optional<Setting> bare = Setting::Parse("FLAGS = -DA=[1,2] -DB=3");
+    ASSERT_NE(bare, ext::nullopt);
+    EXPECT_EQ(bare->name(), "FLAGS");
+    EXPECT_EQ(bare->condition().values().size(), 0);
+    EXPECT_EQ(bare->value().raw(), "-DA=[1,2] -DB=3");
+
+    /* Conditions before the assignment still work alongside bracketed values. */
+    ext::optional<Setting> both = Setting::Parse("OTHER_CFLAGS[config=*Debug*] = -DFEATURES=\"[A:false][B:true]\"");
+    ASSERT_NE(both, ext::nullopt);
+    EXPECT_EQ(both->name(), "OTHER_CFLAGS");
+    EXPECT_EQ(both->value().raw(), "-DFEATURES=\"[A:false][B:true]\"");
+    ASSERT_EQ(both->condition().values().size(), 1);
+    ASSERT_NE(both->condition().values().find("config"), both->condition().values().end());
+    EXPECT_EQ(both->condition().values().find("config")->second, "*Debug*");
+}

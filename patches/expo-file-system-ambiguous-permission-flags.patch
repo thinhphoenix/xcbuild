@@ -1,0 +1,13 @@
+--- a/node_modules/expo-file-system/ios/Legacy/FileSystemHelpers.swift
++++ b/node_modules/expo-file-system/ios/Legacy/FileSystemHelpers.swift
+@@ -73,7 +73,9 @@
+   }
+ }
+ 
+-internal func ensurePathPermission(_ appContext: AppContext?, path: String, flag: EXFileSystemPermissionFlags) throws {
++internal typealias PermissionFlags = ExpoModulesCore.EXFileSystemPermissionFlags
++
++internal func ensurePathPermission(_ appContext: AppContext?, path: String, flag: PermissionFlags) throws {
+   guard let fileSystemManager = appContext?.fileSystem else {
+     throw Exceptions.PermissionsModuleNotFound()
+   }

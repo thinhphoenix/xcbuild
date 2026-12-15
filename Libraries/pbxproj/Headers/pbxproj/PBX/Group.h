@@ -24,6 +24,7 @@ public:
 private:
     uint32_t _indentWidth;
     uint32_t _tabWidth;
+    bool     _usesTabs;
 
 public:
     Group();
@@ -34,6 +35,9 @@ public:
 
     inline uint32_t tabWidth() const
     { return _tabWidth; }
+
+    inline bool usesTabs() const
+    { return _usesTabs; }
 
 protected:
     bool parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::string> *seen, bool check) override;

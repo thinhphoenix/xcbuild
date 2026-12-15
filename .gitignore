@@ -27,3 +27,6 @@ password.properties
 /tools/sdk-extract/target/
 /tools/toolchain-shim/target/
 
+# Swift macro stub build output (SwiftPM)
+/tools/swiftui-macro-stub/.build/
+

@@ -4,7 +4,7 @@
 #   tree (see tools/sdk-extract), while Toolchains/*/usr/bin contains
 #   only Linux shim wrappers (symlinks to the toolchain-shim binary).
 #
-# Usage: assemble-devdir.sh <extracted-devdir> <output-devdir> <repo-root> [shim-binary]
+# Usage: assemble-devdir.sh <extracted-devdir> <output-devdir> <repo-root> [shim-binary] [xcbuild-bin-dir]
 set -euo pipefail
 
 EXTRACTED=${1:?usage: assemble-devdir.sh <extracted-devdir> <output-devdir> <repo-root> [shim-binary]}
@@ -36,9 +36,27 @@ if [ -e "$SRC_TC/usr/lib" ]; then
   ln -sfn "$SRC_TC/usr/lib" "$TC/usr/lib"
 fi
 
-for tool in clang clang++ cc c++ gcc g++ ld libtool lipo dsymutil strip nmedit ranlib plutil ditto swift-stdlib-tool actool ibtool codesign swiftc swift; do
+for tool in clang clang++ cc c++ gcc g++ ld libtool lipo dsymutil strip nmedit ranlib plutil ditto swift-stdlib-tool actool ibtool codesign swiftc swift shasum; do
   ln -sfn "$SHIM_BIN" "$TC/usr/bin/$tool"
 done
 ln -sfn "$SHIM_BIN" "$TC/usr/libexec/PlistBuddy"
+
+# xcbuild's own launchers, so script phases that shell out to `xcodebuild`
+# or `xcrun` (nested builds: ExpoModulesJSI's build-xcframework.sh) find this
+# xcbuild instead of a binary further down PATH — under WSL interop a Windows
+# xcodebuild may be reachable through the inherited Windows PATH.
+XB_BIN_DIR=${5:-}
+if [ -z "$XB_BIN_DIR" ]; then
+  case "$SHIM_BIN" in
+    */bin/shim/*) XB_BIN_DIR="${SHIM_BIN%/shim/*}" ;;
+  esac
+fi
+if [ -n "$XB_BIN_DIR" ] && [ -d "$XB_BIN_DIR" ]; then
+  for tool in xcodebuild xcrun; do
+    if [ -x "$XB_BIN_DIR/$tool" ]; then
+      ln -sfn "$XB_BIN_DIR/$tool" "$OUT/usr/bin/$tool"
+    fi
+  done
+fi
 
 echo "shim DEVELOPER_DIR assembled at $OUT (shim binary: $SHIM_BIN)"

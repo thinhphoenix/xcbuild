@@ -1,0 +1,15 @@
+--- a/node_modules/expo-modules-autolinking/build/platforms/apple/apple.js
++++ b/node_modules/expo-modules-autolinking/build/platforms/apple/apple.js
+@@ -98,10 +98,8 @@
+     return pods.map((pod)=>pod.podName.replace(/[^a-zA-Z0-9]/g, '_'));
+ }
+ async function scanNativeModulesAsync(searchResults, platform) {
+-    // The scanner is a macOS binary.
+-    if (process.platform !== 'darwin') {
+-        return null;
+-    }
++    // The scanner binary ships per platform (macOS universal, plus Linux and
++    // Windows packages), so native module scanning also runs off macOS.
+     // Without expo-modules-core nothing can use the macro.
+     const coreRevision = searchResults['expo-modules-core'];
+     if (!coreRevision) {

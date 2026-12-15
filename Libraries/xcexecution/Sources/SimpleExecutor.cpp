@@ -7,6 +7,7 @@
  */
 
 #include <xcexecution/SimpleExecutor.h>
+#include <xcexecution/InvocationSignatures.h>
 
 #include <xcexecution/Parameters.h>
 #include <builtin/Driver.h>
@@ -22,6 +23,11 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
 #include <set>
 
 using xcexecution::SimpleExecutor;
@@ -29,6 +35,102 @@ using xcexecution::Parameters;
 using libutil::Filesystem;
 using libutil::FSUtil;
 using libutil::Permissions;
+
+/*
+ * Incremental build support.
+ *
+ * Like Xcode, an invocation whose declared outputs already exist and are at
+ * least as new as every input does not need to run again. This is what makes
+ * repeated builds of the same project fast: only the parts that actually
+ * changed (or whose outputs were removed) are executed.
+ *
+ * The behavior can be disabled with XCBUILD_INCREMENTAL=0 (used by tests that
+ * want to observe every invocation, and as an escape hatch if a tool reports
+ * dependencies it does not declare as inputs). XCBUILD_INCREMENTAL_DEBUG=1
+ * prints each skipped invocation.
+ */
+
+static bool
+GetModificationTime(std::string const &path, struct timespec *time)
+{
+    struct stat status;
+    if (stat(path.c_str(), &status) != 0) {
+        return false;
+    }
+#if defined(__APPLE__)
+    *time = status.st_mtimespec;
+#else
+    *time = status.st_mtim;
+#endif
+    return true;
+}
+
+static bool
+TimespecAtLeast(struct timespec const &value, struct timespec const &than)
+{
+    return value.tv_sec > than.tv_sec || (value.tv_sec == than.tv_sec && value.tv_nsec >= than.tv_nsec);
+}
+
+static bool
+IncrementalBuildEnabled()
+{
+    char const *value = std::getenv("XCBUILD_INCREMENTAL");
+    if (value == nullptr) {
+        return true;
+    }
+    return !(std::strcmp(value, "0") == 0 || std::strcmp(value, "NO") == 0 || std::strcmp(value, "no") == 0 || std::strcmp(value, "false") == 0 || std::strcmp(value, "FALSE") == 0);
+}
+
+static bool
+IncrementalBuildDebug()
+{
+    return std::getenv("XCBUILD_INCREMENTAL_DEBUG") != nullptr;
+}
+
+/*
+ * An invocation can be skipped when:
+ *  - it declares at least one output (tools without outputs, notably script
+ *    phases, must always run),
+ *  - every output exists,
+ *  - every declared input exists and is no newer than the oldest output,
+ *  - every dependency info file exists (a missing one means dependencies are
+ *    unknown, so the invocation must run).
+ */
+static bool
+InvocationIsUpToDate(pbxbuild::Tool::Invocation const &invocation)
+{
+    if (invocation.outputs().empty()) {
+        return false;
+    }
+
+    struct timespec oldestOutput;
+    bool haveOutputTime = false;
+    for (std::string const &output : invocation.outputs()) {
+        struct timespec time;
+        if (!GetModificationTime(output, &time)) {
+            return false;
+        }
+        if (!haveOutputTime || !TimespecAtLeast(time, oldestOutput)) {
+            oldestOutput = time;
+            haveOutputTime = true;
+        }
+    }
+
+    std::vector<std::string> const *inputLists[] = { &invocation.inputs(), &invocation.inputDependencies() };
+    for (std::vector<std::string> const *inputs : inputLists) {
+        for (std::string const &input : *inputs) {
+            struct timespec time;
+            if (!GetModificationTime(input, &time)) {
+                return false;
+            }
+            if (!TimespecAtLeast(oldestOutput, time)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
 
 SimpleExecutor::
 SimpleExecutor(std::shared_ptr<xcformatter::Formatter> const &formatter, bool dryRun, builtin::Registry const &builtins) :
@@ -103,6 +205,33 @@ build(
     return true;
 }
 
+/*
+ * Whether `from` already depends (transitively) on `target` in the graph
+ * built so far. Used to keep phase-ordering edges from contradicting explicit
+ * file dependencies.
+ */
+static bool
+InvocationDependsOn(pbxbuild::DirectedGraph<pbxbuild::Tool::Invocation const *> const &graph, pbxbuild::Tool::Invocation const *from, pbxbuild::Tool::Invocation const *target)
+{
+    std::unordered_set<pbxbuild::Tool::Invocation const *> visited;
+    std::vector<pbxbuild::Tool::Invocation const *> stack;
+    stack.push_back(from);
+    while (!stack.empty()) {
+        pbxbuild::Tool::Invocation const *node = stack.back();
+        stack.pop_back();
+        if (node == target) {
+            return true;
+        }
+        if (!visited.insert(node).second) {
+            continue;
+        }
+        for (pbxbuild::Tool::Invocation const *adjacent : graph.adjacent(node)) {
+            stack.push_back(adjacent);
+        }
+    }
+    return false;
+}
+
 static ext::optional<std::vector<pbxbuild::Tool::Invocation>>
 SortInvocations(std::vector<pbxbuild::Tool::Invocation> const &invocations)
 {
@@ -138,11 +267,22 @@ SortInvocations(std::vector<pbxbuild::Tool::Invocation> const &invocations)
                 graph.insert(&invocation, { it->second });
             }
         }
+    }
 
+    /*
+     * Phase ordering: invocations of the next phase depend on this phase.
+     * This is only a heuristic for otherwise-unordered invocations, so skip
+     * an edge that explicit file dependencies already contradict: the
+     * target-level `touch` of a wrapper depends on the outputs of copy/embed
+     * phases that run after it in phase order, and the barrier edge back to
+     * the touch would close a cycle.
+     */
+    for (pbxbuild::Tool::Invocation const &invocation : invocations) {
         auto it = orderedPhasePriorities.find(invocation.priority());
         if (it != orderedPhasePriorities.end() && std::next(it) != orderedPhasePriorities.end()) {
             for (pbxbuild::Tool::Invocation const &otherInvocation : invocations) {
-                if (otherInvocation.priority() == *std::next(it)) {
+                if (otherInvocation.priority() == *std::next(it) &&
+                    !InvocationDependsOn(graph, &invocation, &otherInvocation)) {
                     graph.insert(&otherInvocation, { &invocation });
                 }
             }
@@ -162,6 +302,14 @@ SortInvocations(std::vector<pbxbuild::Tool::Invocation> const &invocations)
             fprintf(stderr, " inputs:");
             for (std::string const &input : invocation.inputs()) {
                 fprintf(stderr, " %s", input.c_str());
+            }
+            fprintf(stderr, " inputDeps:");
+            for (std::string const &dependency : invocation.inputDependencies()) {
+                fprintf(stderr, " %s", dependency.c_str());
+            }
+            fprintf(stderr, " phony:");
+            for (std::string const &phony : invocation.phonyInputs()) {
+                fprintf(stderr, " %s", phony.c_str());
             }
             fprintf(stderr, "\n");
         }
@@ -214,7 +362,16 @@ writeAuxiliaryFiles(
                 }
             }
 
-            if (!filesystem->write(data, auxiliaryFile.path())) {
+            /*
+             * Only rewrite when the contents actually changed. Auxiliary files
+             * (module maps, xcconfigs, response files...) are inputs of many
+             * tool invocations; rewriting them unconditionally would bump
+             * their modification time on every build and defeat incremental
+             * builds by invalidating everything downstream.
+             */
+            std::vector<uint8_t> existing;
+            bool unchanged = IncrementalBuildEnabled() && filesystem->read(&existing, auxiliaryFile.path()) && existing == data;
+            if (!unchanged && !filesystem->write(data, auxiliaryFile.path())) {
                 return false;
             }
         }
@@ -244,7 +401,8 @@ performInvocations(
     Filesystem *filesystem,
     std::vector<std::string> const &executablePaths,
     std::vector<pbxbuild::Tool::Invocation> const &orderedInvocations,
-    bool createProductStructure)
+    bool createProductStructure,
+    InvocationSignatures *signatures)
 {
     for (pbxbuild::Tool::Invocation const &invocation : orderedInvocations) {
         // TODO(grp): This should perhaps be a separate flag for a 'phony' invocation.
@@ -254,6 +412,20 @@ performInvocations(
         pbxbuild::Tool::Invocation::Executable const &executable = *invocation.executable();
 
         if (invocation.createsProductStructure() != createProductStructure) {
+            continue;
+        }
+
+        /*
+         * Skip work that is already up to date. The product structure pass
+         * always runs: it is bookkeeping for the outputs created below. An
+         * output is only reusable when the timestamp check passes *and* the
+         * recorded command signature matches this invocation.
+         */
+        std::string signature = InvocationSignature(invocation);
+        if (!createProductStructure && IncrementalBuildEnabled() && InvocationIsUpToDate(invocation) && signatures != nullptr && signatures->hasSignatureFor(invocation, signature)) {
+            if (IncrementalBuildDebug()) {
+                fprintf(stderr, "note: skipped up-to-date invocation for output %s\n", invocation.outputs().front().c_str());
+            }
             continue;
         }
 
@@ -324,6 +496,10 @@ performInvocations(
             if (!success) {
                 return std::make_pair(false, std::vector<pbxbuild::Tool::Invocation>({ invocation }));
             }
+
+            if (signatures != nullptr) {
+                signatures->record(invocation, signature);
+            }
         }
     }
 
@@ -353,16 +529,35 @@ buildTarget(
         return std::make_pair(false, std::vector<pbxbuild::Tool::Invocation>());
     }
 
+    /*
+     * Command signatures for the outputs of this target, kept with the other
+     * intermediates. Loading them lets up-to-date invocations be skipped;
+     * they are rewritten after a successful build.
+     */
+    InvocationSignatures signatures;
+    InvocationSignatures *signaturesPointer = nullptr;
+    if (IncrementalBuildEnabled()) {
+        std::string const targetTempDirectory = targetEnvironment.environment().resolve("TARGET_TEMP_DIR");
+        if (!targetTempDirectory.empty() && filesystem->createDirectory(targetTempDirectory, true)) {
+            signatures.load(filesystem, targetTempDirectory + "/.xcbuild-invocation-signatures");
+            signaturesPointer = &signatures;
+        }
+    }
+
     xcformatter::Formatter::Print(_formatter->beginCreateProductStructure(target));
-    std::pair<bool, std::vector<pbxbuild::Tool::Invocation>> structureResult = performInvocations(processContext, processLauncher, filesystem, targetEnvironment.executablePaths(), *orderedInvocations, true);
+    std::pair<bool, std::vector<pbxbuild::Tool::Invocation>> structureResult = performInvocations(processContext, processLauncher, filesystem, targetEnvironment.executablePaths(), *orderedInvocations, true, signaturesPointer);
     xcformatter::Formatter::Print(_formatter->finishCreateProductStructure(target));
     if (!structureResult.first) {
         return structureResult;
     }
 
-    std::pair<bool, std::vector<pbxbuild::Tool::Invocation>> invocationsResult = performInvocations(processContext, processLauncher, filesystem, targetEnvironment.executablePaths(), *orderedInvocations, false);
+    std::pair<bool, std::vector<pbxbuild::Tool::Invocation>> invocationsResult = performInvocations(processContext, processLauncher, filesystem, targetEnvironment.executablePaths(), *orderedInvocations, false, signaturesPointer);
     if (!invocationsResult.first) {
         return invocationsResult;
+    }
+
+    if (signaturesPointer != nullptr) {
+        signaturesPointer->save(filesystem);
     }
 
     return std::make_pair(true, std::vector<pbxbuild::Tool::Invocation>());

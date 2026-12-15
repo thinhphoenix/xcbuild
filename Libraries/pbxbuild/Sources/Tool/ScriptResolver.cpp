@@ -12,7 +12,9 @@
 #include <pbxsetting/Level.h>
 #include <pbxsetting/Setting.h>
 #include <pbxsetting/Type.h>
+#include <libutil/Base.h>
 #include <libutil/Escape.h>
+#include <libutil/Filesystem.h>
 #include <libutil/FSUtil.h>
 
 #include <algorithm>
@@ -108,6 +110,41 @@ resolve(
         return FSUtil::ResolveRelativePath(path, toolContext->workingDirectory());
     });
 
+    /*
+     * Expand input/output file lists (.xcfilelist): each entry names a
+     * file containing one path per line (variables expanded, relative
+     * to the working directory). Missing list files are skipped with a
+     * warning (Xcode errors; the script itself will surface problems).
+     */
+    auto expandFileLists = [&](std::vector<pbxsetting::Value> const &lists, std::vector<std::string> *dest) {
+        for (auto const &listValue : lists) {
+            std::string listPath = environment.expand(listValue);
+            listPath = FSUtil::ResolveRelativePath(listPath, toolContext->workingDirectory());
+            std::vector<uint8_t> contents;
+            if (!libutil::Filesystem::GetDefaultUNSAFE()->read(&contents, listPath)) {
+                fprintf(stderr, "warning: unable to read script file list '%s'\n", listPath.c_str());
+                continue;
+            }
+            std::string text(contents.begin(), contents.end());
+            std::string::size_type start = 0;
+            while (start <= text.size()) {
+                std::string::size_type end = text.find('\n', start);
+                std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+                libutil::trim(line);
+                if (!line.empty() && line[0] != '#') {
+                    std::string path = environment.expand(pbxsetting::Value::Parse(line));
+                    dest->push_back(FSUtil::ResolveRelativePath(path, toolContext->workingDirectory()));
+                }
+                if (end == std::string::npos) {
+                    break;
+                }
+                start = end + 1;
+            }
+        }
+    };
+    expandFileLists(buildPhase->inputFileListPaths(), &inputFiles);
+    expandFileLists(buildPhase->outputFileListPaths(), &outputFiles);
+
     std::string scriptFilePath = phaseEnvironment.expand(scriptPath);
     std::string contents = (!buildPhase->shellPath().empty() ? "#!" + buildPhase->shellPath() + "\n" : "") + buildPhase->shellScript();
     auto scriptFile = Tool::AuxiliaryFile::Data(scriptFilePath, std::vector<uint8_t>(contents.begin(), contents.end()), true);
@@ -130,6 +167,12 @@ resolve(
     invocation.environment() = environmentVariables;
     invocation.workingDirectory() = toolContext->workingDirectory();
     invocation.phonyInputs() = inputFiles; /* User-specified, may not exist. */
+    if (buildPhase->alwaysOutOfDate()) {
+        // Force the script to run on every build: a phony input with
+        // no rule behind it is always dirty for the Ninja executor
+        // (the simple executor runs everything anyway).
+        invocation.phonyInputs().push_back(scriptFilePath + ".always-out-of-date");
+    }
     invocation.outputs() = outputFiles;
     invocation.logMessage() = phaseEnvironment.expand(logMessage);
     invocation.showEnvironmentInLog() = buildPhase->showEnvVarsInLog();

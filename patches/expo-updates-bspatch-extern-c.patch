@@ -1,0 +1,17 @@
+--- a/node_modules/expo-updates/ios/EXUpdates/EXUpdatesBSPatch.h
++++ b/node_modules/expo-updates/ios/EXUpdates/EXUpdatesBSPatch.h
+@@ -4,6 +4,14 @@
+ 
+ #import <Foundation/Foundation.h>
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
++
+ int EXUpdatesApplyBSDiffPatch(const char * _Nonnull oldFilePath,
+                               const char * _Nonnull newFilePath,
+                               const char * _Nonnull patchFilePath);
++
++#ifdef __cplusplus
++}
++#endif

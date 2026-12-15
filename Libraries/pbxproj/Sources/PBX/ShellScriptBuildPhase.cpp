@@ -10,6 +10,7 @@
 #include <plist/Array.h>
 #include <plist/Boolean.h>
 #include <plist/Dictionary.h>
+#include <plist/Integer.h>
 #include <plist/String.h>
 #include <plist/Keys/Unpack.h>
 
@@ -19,6 +20,7 @@ using pbxproj::Context;
 ShellScriptBuildPhase::
 ShellScriptBuildPhase() :
     BuildPhase       (Isa(), Type::ShellScript),
+    _alwaysOutOfDate (false),
     _showEnvVarsInLog(true)
 {
 }
@@ -37,6 +39,9 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     auto SS = unpack.cast <plist::String> ("shellScript");
     auto IP = unpack.cast <plist::Array> ("inputPaths");
     auto OP = unpack.cast <plist::Array> ("outputPaths");
+    auto IFLP = unpack.cast <plist::Array> ("inputFileListPaths");
+    auto OFLP = unpack.cast <plist::Array> ("outputFileListPaths");
+    auto AOO = unpack.coerce <plist::Integer> ("alwaysOutOfDate");
     auto SE = unpack.coerce <plist::Boolean> ("showEnvVarsInLog");
 
     if (!unpack.complete(check)) {
@@ -73,6 +78,24 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
                 _outputPaths.push_back(V);
             }
         }
+    }
+
+    auto parsePaths = [](plist::Array const *array, std::vector<pbxsetting::Value> *dest) {
+        if (array == nullptr) {
+            return;
+        }
+        for (size_t n = 0; n < array->count(); n++) {
+            auto P = array->value <plist::String> (n);
+            if (P != nullptr) {
+                dest->push_back(pbxsetting::Value::Parse(P->value()));
+            }
+        }
+    };
+    parsePaths(IFLP, &_inputFileListPaths);
+    parsePaths(OFLP, &_outputFileListPaths);
+
+    if (AOO != nullptr) {
+        _alwaysOutOfDate = AOO->value() != 0;
     }
 
     if (SE != nullptr) {

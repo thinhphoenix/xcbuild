@@ -1,0 +1,23 @@
+--- a/node_modules/expo-notifications/ios/ExpoNotifications/Notifications/NotificationCenterManager.swift
++++ b/node_modules/expo-notifications/ios/ExpoNotifications/Notifications/NotificationCenterManager.swift
+@@ -206,14 +206,18 @@
+       chainedDelegate?.userNotificationCenter?(
+         center,
+         willPresent: notification,
+-        withCompletionHandler: discardPresentationOptions
++        withCompletionHandler: { options in
++          discardPresentationOptions(UNNotificationPresentationOptions(rawValue: UInt(options)))
++        }
+       )
+     } else {
+       // None of our own delegates answers, so the chained delegate answers instead.
+       let answered: Void? = chainedDelegate?.userNotificationCenter?(
+         center,
+         willPresent: notification,
+-        withCompletionHandler: completionHandler
++        withCompletionHandler: { options in
++          completionHandler(UNNotificationPresentationOptions(rawValue: UInt(options)))
++        }
+       )
+       if answered == nil {
+         // There's no chained delegate, or it doesn't present notifications, so present nothing.

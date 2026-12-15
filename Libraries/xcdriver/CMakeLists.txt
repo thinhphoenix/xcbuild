@@ -16,6 +16,7 @@ add_library(xcdriver
             Sources/HelpAction.cpp
             Sources/LicenseAction.cpp
             Sources/ListAction.cpp
+            Sources/SPMBuildAction.cpp
             Sources/ShowBuildSettingsAction.cpp
             Sources/ShowDestinationsAction.cpp
             Sources/ShowSDKsAction.cpp

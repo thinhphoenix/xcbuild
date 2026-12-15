@@ -1,6 +1,6 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 91% (40/44)
+Progress: █████████████░ 93% (41/44)
 
 Goal: kxbuild-core equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, `kxstore`, MCP servers, on-device debugging, simulator run/test.
 
@@ -219,13 +219,13 @@ below is honest about what is verified vs still open; the overall
   and `Dispatch` under `usr/include`) and registers the ones the Swift
   headers on the include path import, so `@import` resolves without
   re-enabling implicit module maps. The index is cached per SDK.
-- [ ] Install the generated Swift compatibility header into
+- [x] Install the generated Swift compatibility header into
   `DERIVED_FILE_DIR` regardless of `SWIFT_INSTALL_OBJC_HEADER`
   (`SourcesResolver`): CocoaPods' per-pod script phases `ditto` it from
   there into `BUILT_PRODUCTS_DIR/Swift Compatibility Header/`, so pods
   that set the flag to `NO` (e.g. `NitroImage`) left the installed
-  modulemap pointing at a missing header. Fix applied; awaiting a green
-  target build.
+  modulemap pointing at a missing header. Verified by the green `ppsm`
+  build (NitroImage included).
 - [x] Second compatibility patch: `expo-file-system`'s
   `FileSystemHelpers.swift` named `EXFileSystemPermissionFlags` directly, which
   Swift's ClangImporter reports as `ambiguous for type lookup` (the type is

@@ -5890,14 +5890,14 @@ fn sign_macho_file(path: &Path, opts: &SignOptions, material: Option<&SigningMat
         };
         let superblob = build_superblob(&cdir, entitlements_blob.as_deref(), cms.as_deref());
 
-        if superblob.len() <= allocation {
+        if superblob.len() == allocation {
             final_bytes = code_bytes;
             final_bytes.extend_from_slice(&superblob);
             final_bytes.resize(code_limit + allocation, 0);
             break;
         }
-        // Grow the allocation to fit; LC datasize changes page 0, so
-        // rebuild (CMS size is stable, this converges immediately).
+        // Grow or shrink the allocation to fit exactly; LC datasize changes
+        // page 0, so rebuild (CMS size is stable, this converges).
         allocation = superblob.len();
         if _iteration == 2 {
             final_bytes = code_bytes;

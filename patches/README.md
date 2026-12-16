@@ -3,7 +3,10 @@
 Small source patches for third-party pods that the Linux Swift toolchain and
 SDK combination cannot build unmodified. They are applied to a project checkout
 by `scripts/apply-patches.sh <project-root>` (idempotent), which is a required
-step before building a project that uses the affected pods. The patches change
+step before building a project that uses the affected pods. Project build
+scripts (e.g. ppsm's `test_build_unsigned.sh`) invoke it automatically when an
+xcbuild install/checkout is present, and the release tarball ships `patches/`
+plus the script under `share/xcbuild/` for that purpose. The patches change
 only the shimmed build's inputs; the iOS ABI and behaviour are unchanged.
 
 | Patch | Applies to | Why |

@@ -31,7 +31,7 @@ resolve(
 
     Tool::Invocation invocation;
     invocation.executable() = Tool::Invocation::Executable::External("/bin/ln");
-    invocation.arguments() = { "-sfh", targetPath, symlinkPath };
+    invocation.arguments() = { "-sfn", targetPath, symlinkPath };
     invocation.workingDirectory() = workingDirectory;
     invocation.phonyInputs() = { FSUtil::ResolveRelativePath(targetPath, workingDirectory) };
     invocation.outputs() = { FSUtil::ResolveRelativePath(symlinkPath, workingDirectory) };

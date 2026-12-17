@@ -11,6 +11,7 @@
 #include <pbxbuild/Phase/Context.h>
 #include <pbxbuild/Phase/File.h>
 #include <pbxbuild/Tool/CopyResolver.h>
+#include <pbxbuild/Tool/SymlinkResolver.h>
 #include <pbxbuild/Tool/AuxiliaryFile.h>
 #include <libutil/FSUtil.h>
 #include <libutil/Filesystem.h>
@@ -85,7 +86,22 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
         bool isPrivate = std::find(attributes.begin(), attributes.end(), "Private") != attributes.end();
 
         if (copiesModuleHeaders) {
-            copyResolver->resolve(&phaseContext->toolContext(), environment, { file }, targetBuildDirectory, "CpHeader");
+            /*
+             * Symlink rather than copy: the same headers are also reachable
+             * through the public header search path (Pods/Headers/Public/
+             * <Pod>), and clang deduplicates symlinked paths to the same
+             * file, whereas two physical copies cause "duplicate interface
+             * definition" when a module umbrella is built.
+             */
+            Tool::SymlinkResolver const *symlinkResolver = phaseContext->symlinkResolver(phaseEnvironment);
+            if (symlinkResolver != nullptr) {
+                std::string const &workingDirectory = phaseContext->toolContext().workingDirectory();
+                std::string sourcePath = libutil::FSUtil::ResolveRelativePath(file.path(), workingDirectory);
+                std::string symlinkPath = targetBuildDirectory + "/" + libutil::FSUtil::GetBaseName(file.path());
+                symlinkResolver->resolve(&phaseContext->toolContext(), workingDirectory, symlinkPath, sourcePath);
+            } else {
+                copyResolver->resolve(&phaseContext->toolContext(), environment, { file }, targetBuildDirectory, "CpHeader");
+            }
             continue;
         }
 

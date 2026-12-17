@@ -93,6 +93,22 @@ ExpandBuildSettings(plist::Object *value, pbxsetting::Environment const &environ
     }
 }
 
+static std::string
+SupportedPlatformName(std::string const &platformName)
+{
+    if (platformName == "iphoneos") return "iPhoneOS";
+    if (platformName == "iphonesimulator") return "iPhoneSimulator";
+    if (platformName == "macosx") return "MacOSX";
+    if (platformName == "appletvos") return "AppleTVOS";
+    if (platformName == "appletvsimulator") return "AppleTVSimulator";
+    if (platformName == "watchos") return "WatchOS";
+    if (platformName == "watchsimulator") return "WatchSimulator";
+    if (platformName == "xros") return "XROS";
+    if (platformName == "xrsimulator") return "XRSimulator";
+    if (platformName == "driverkit") return "DriverKit";
+    return platformName;
+}
+
 static void
 AddBuildEnvironment(plist::Dictionary *root, pbxsetting::Environment const &environment)
 {
@@ -103,9 +119,16 @@ AddBuildEnvironment(plist::Dictionary *root, pbxsetting::Environment const &envi
     root->set("DTXcodeBuild", plist::String::New(environment.resolve("XCODE_PRODUCT_BUILD_VERSION")));
     root->set("BuildMachineOSBuild", plist::String::New(environment.resolve("MAC_OS_X_PRODUCT_BUILD_VERSION")));
 
-    root->set("DTPlatformName", plist::String::New(environment.resolve("PLATFORM_NAME")));
+    std::string platformName = environment.resolve("PLATFORM_NAME");
+    root->set("DTPlatformName", plist::String::New(platformName));
     root->set("DTPlatformBuild", plist::String::New(environment.resolve("PLATFORM_PRODUCT_BUILD_VERSION")));
     root->set("DTPlatformVersion", plist::String::New("")); // TODO(grp): Not available through build settings.
+
+    if (!platformName.empty()) {
+        std::unique_ptr<plist::Array> supportedPlatforms = plist::Array::New();
+        supportedPlatforms->append(plist::String::New(SupportedPlatformName(platformName)));
+        root->set("CFBundleSupportedPlatforms", std::unique_ptr<plist::Object>(supportedPlatforms.release()));
+    }
 
     root->set("DTSDKName", plist::String::New(environment.resolve("SDK_NAME")));
     root->set("DTSDKBuild", plist::String::New(environment.resolve("SDK_PRODUCT_BUILD_VERSION")));

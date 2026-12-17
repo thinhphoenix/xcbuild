@@ -25,6 +25,7 @@
         PRIVATE_HEADERS_FOLDER_PATH = "$(FULL_PRODUCT_NAME)/Headers";
         MACH_O_TYPE = mh_dylib;
         WRAPPER_EXTENSION = framework;
+        PRODUCT_BUNDLE_PACKAGE_TYPE = FMWK;
         DYLIB_COMPATIBILITY_VERSION = 1;
         DYLIB_CURRENT_VERSION = 1;
         DYLIB_INSTALL_NAME_BASE = "@rpath";

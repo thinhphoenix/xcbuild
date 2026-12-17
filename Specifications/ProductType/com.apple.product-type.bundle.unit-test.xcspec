@@ -23,5 +23,6 @@
         WRAPPER_EXTENSION = octest;
         INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Bundles";
         SKIP_INSTALL = YES;
+        PRODUCT_BUNDLE_PACKAGE_TYPE = BNDL;
     };
 }

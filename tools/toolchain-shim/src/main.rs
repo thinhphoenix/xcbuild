@@ -3934,6 +3934,20 @@ fn swift_mode(argv: &[String]) -> ! {
         }
     }
 
+    // Swift 6 language mode enables a dynamic actor-isolation check that
+    // aborts with "data race detected: actor-isolated function ... was not
+    // called on the same actor" for code Apple's toolchain accepts (e.g. the
+    // closure over a module's view definitions calling @JavaScriptActor
+    // members in ExpoModulesCore). The check is a runtime diagnostic, not
+    // isolation itself, so disable it for mode-6 compiles only.
+    {
+        let mode_six = out.windows(2).any(|pair| pair[0] == "-language-mode" && pair[1] == "6")
+            || out.iter().any(|a| a == "-language-mode=6");
+        if mode_six {
+            out.push("-disable-actor-data-race-checks".to_string());
+        }
+    }
+
     // Same module-import-context demotion for the Clang importer (see
     // clang_mode): forwarded via -Xcc.
     out.push("-Xcc".to_string());
@@ -7321,8 +7335,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_check_defines_expand_to_nothing() {
-        // The SDK's cdefs.h fallback branch defines these as empty macros; the
+    fn pointer_check_defines_expand_to_nothing() {        // The SDK's cdefs.h fallback branch defines these as empty macros; the
         // command-line form must do the same.
         assert!(!POINTER_CHECK_DEFINES.is_empty());
         for define in POINTER_CHECK_DEFINES {

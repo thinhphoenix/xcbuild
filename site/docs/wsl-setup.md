@@ -60,28 +60,16 @@ sudo useradd -m builder
 su builder -c 'gem install --user-install cocoapods erb'
 ```
 
-## 2. Apple SDK (self-downloaded Xcode .xip)
-
-Download the pinned Xcode release yourself with your Apple ID (see
-`docs/MAINTENANCE.md` for the pin). Never commit the `.xip` or the
-extracted tree. Extract on Linux with the in-repo Rust extractor
-(xar -> pbzx -> Apple odc cpio, first-carrier hardlink resolution):
+## 2. Build xcbuild and the shim toolchain
 
 ```sh
 cd ~/src/xcbuild
+cmake -Bbuild -G Ninja
+cmake --build build
+ctest --test-dir build   # expect 55/55
+
+cargo build --release --manifest-path tools/toolchain-shim/Cargo.toml
 cargo build --release --manifest-path tools/sdk-extract/Cargo.toml
-tools/sdk-extract/target/release/sdk-extract \
-  ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/spike/devdir-rust
-```
-
-Verify the SHA-256 of the `.xip` against the pin in
-`docs/MAINTENANCE.md` before extracting.
-
-One-step alternative (extract + assemble the shim developer dir):
-
-```sh
-./build/xcbuild extract \
-  ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir ~/spike/devdir-shim
 ```
 
 ## 3. Swift 6.4.4 Linux toolchain
@@ -95,23 +83,30 @@ compiler"). Install the matching Linux release into the builder home:
 tar xzf swift-6.4.4-RELEASE-ubuntu24.04.tar.gz -C ~/swift-6.4.4-RELEASE-ubuntu24.04 --strip-components=1
 ```
 
-## 4. Build xcbuild and the shim toolchain
+## 4. Apple SDK (self-downloaded Xcode .xip) and shim developer dir
+
+Download the pinned Xcode release yourself with your Apple ID (see
+`docs/MAINTENANCE.md` for the pin) and verify its SHA-256 against the
+pin before extracting. Never commit the `.xip` or the extracted tree.
+
+Extract the SDK and assemble the shim `DEVELOPER_DIR` in one step with
+the xcbuild built above (the Rust extractor underneath does
+xar -> pbzx -> Apple odc cpio with first-carrier hardlink resolution):
 
 ```sh
-cd ~/src/xcbuild
-cmake -Bbuild -G Ninja
-cmake --build build
-ctest --test-dir build   # expect 55/55
-
-cargo build --release --manifest-path tools/toolchain-shim/Cargo.toml
-tools/toolchain-shim/assemble-devdir.sh ~/spike/devdir-rust ~/spike/devdir-shim
+./build/xcbuild extract \
+  ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/spike/devdir-rust \
+  --devdir ~/spike/devdir-shim
 ```
 
-`assemble-devdir.sh` links the extracted SDK into a shim
-`DEVELOPER_DIR` whose toolchain `usr/bin` contains only the Linux
+`assemble-devdir.sh` (run by `--devdir`) links the extracted SDK into a
+shim `DEVELOPER_DIR` whose toolchain `usr/bin` contains only the Linux
 multicall shim (`clang`, `ld`, `libtool`, `plutil`, `swiftc`,
 `codesign`, `ditto`, ...) — extracted Mach-O tools must never shadow
-Linux ones. Smoke checks:
+Linux ones. Re-assemble without extracting again with
+`./build/xcbuild extract --assemble-only ~/spike/devdir-rust --devdir ~/spike/devdir-shim`.
+
+Smoke checks:
 
 ```sh
 DEVELOPER_DIR=~/spike/devdir-shim ./build/xcbuild -version

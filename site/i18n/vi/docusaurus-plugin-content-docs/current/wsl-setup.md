@@ -14,7 +14,7 @@ Linux/WSL, một dòng (tải release tarball nếu có, không thì clone và b
 source; cần git/cmake/ninja/clang/cargo cho đường fallback):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 ```
 
 Cài vào `~/.local/xcbuild` và link `xcbuild`/`xcodebuild`/`xcrun` vào
@@ -25,14 +25,17 @@ shim devdir luôn trong một lần. Bạn vẫn cần tự tải `.xip` đã pi
 Windows (PowerShell, qua [Scoop](https://scoop.sh)):
 
 ```powershell
-scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
+irm https://xcbuild.chila.io.vn/install.ps1 | iex
 ```
+
+(hoặc `scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`
+nếu không truy cập được docs site)
 
 Gói scoop chỉ là launcher: `xcbuild` trên Windows chuyển lệnh vào WSL (Arch)
 tới bản cài Linux từ bước curl. Các env var được chuyển: `DEVELOPER_DIR`,
 `XCBUILD_CODESIGN_*`, `XCBUILD_PROVISIONING_PROFILE`, `XCBUILD_*_PLACEHOLDER`;
-đổi distro bằng `XCBUILD_WSL_DISTRO`. Manifest theo `master.zip` (không pin
-hash), nên cài lại/cập nhật sẽ lấy commit mới nhất.
+đổi distro bằng `XCBUILD_WSL_DISTRO`. Manifest pin release tag mới nhất với
+`checkver`/`autoupdate`, nên `scoop update xcbuild` lấy được version mới.
 
 Đường thủ công bên dưới là tài liệu tham chiếu cho những gì installer làm.
 
@@ -52,28 +55,16 @@ sudo useradd -m builder
 su builder -c 'gem install --user-install cocoapods erb'
 ```
 
-## 2. SDK Apple (tự tải Xcode .xip)
-
-Tự tải bản Xcode đã pin bằng Apple ID của bạn (xem pin trong
-`docs/MAINTENANCE.md`). Không bao giờ commit `.xip` hay cây đã extract.
-Extract trên Linux bằng extractor Rust trong repo (xar -> pbzx -> Apple odc
-cpio, xử lý hardlink theo first-carrier):
+## 2. Build xcbuild và shim toolchain
 
 ```sh
 cd ~/src/xcbuild
+cmake -Bbuild -G Ninja
+cmake --build build
+ctest --test-dir build   # expect 55/55
+
+cargo build --release --manifest-path tools/toolchain-shim/Cargo.toml
 cargo build --release --manifest-path tools/sdk-extract/Cargo.toml
-tools/sdk-extract/target/release/sdk-extract \
-  ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/spike/devdir-rust
-```
-
-Kiểm tra SHA-256 của `.xip` với pin trong `docs/MAINTENANCE.md` trước khi
-extract.
-
-Cách gọn hơn (extract + assemble shim developer dir trong một lệnh):
-
-```sh
-./build/xcbuild extract \
-  ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir ~/spike/devdir-shim
 ```
 
 ## 3. Swift 6.4.4 Linux toolchain
@@ -87,22 +78,30 @@ Linux khớp vào home của builder:
 tar xzf swift-6.4.4-RELEASE-ubuntu24.04.tar.gz -C ~/swift-6.4.4-RELEASE-ubuntu24.04 --strip-components=1
 ```
 
-## 4. Build xcbuild và shim toolchain
+## 4. SDK Apple (tự tải Xcode .xip) và shim developer dir
+
+Tự tải bản Xcode đã pin bằng Apple ID của bạn (xem pin trong
+`docs/MAINTENANCE.md`) và kiểm SHA-256 với pin trước khi extract. Không bao
+giờ commit `.xip` hay cây đã extract.
+
+Extract SDK và lắp shim `DEVELOPER_DIR` trong một lệnh bằng xcbuild vừa build
+(bên dưới là extractor Rust: xar -> pbzx -> Apple odc cpio, xử lý hardlink
+theo first-carrier):
 
 ```sh
-cd ~/src/xcbuild
-cmake -Bbuild -G Ninja
-cmake --build build
-ctest --test-dir build   # expect 55/55
-
-cargo build --release --manifest-path tools/toolchain-shim/Cargo.toml
-tools/toolchain-shim/assemble-devdir.sh ~/spike/devdir-rust ~/spike/devdir-shim
+./build/xcbuild extract \
+  ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/spike/devdir-rust \
+  --devdir ~/spike/devdir-shim
 ```
 
-`assemble-devdir.sh` link SDK đã extract vào một `DEVELOPER_DIR` shim, nơi
-toolchain `usr/bin` chỉ chứa multicall shim Linux (`clang`, `ld`, `libtool`,
-`plutil`, `swiftc`, `codesign`, `ditto`, ...) — các tool Mach-O đã extract
-không bao giờ được che khuất tool Linux. Kiểm tra nhanh:
+`assemble-devdir.sh` (do `--devdir` gọi) link SDK đã extract vào một
+`DEVELOPER_DIR` shim, nơi toolchain `usr/bin` chỉ chứa multicall shim Linux
+(`clang`, `ld`, `libtool`, `plutil`, `swiftc`, `codesign`, `ditto`, ...) —
+các tool Mach-O đã extract không bao giờ được che khuất tool Linux. Lắp lại
+mà không extract lại:
+`./build/xcbuild extract --assemble-only ~/spike/devdir-rust --devdir ~/spike/devdir-shim`.
+
+Kiểm tra nhanh:
 
 ```sh
 DEVELOPER_DIR=~/spike/devdir-shim ./build/xcbuild -version

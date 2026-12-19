@@ -333,6 +333,14 @@ struct Args {
     output: PathBuf,
     platforms: Vec<String>,
     specs: Option<PathBuf>,
+    devdir: Option<PathBuf>,
+    assemble_only: bool,
+}
+
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn parse_args() -> Args {
@@ -341,6 +349,9 @@ fn parse_args() -> Args {
     let mut output: Option<PathBuf> = None;
     let mut platforms: Vec<String> = Vec::new();
     let mut specs: Option<PathBuf> = None;
+    let mut devdir: Option<PathBuf> = None;
+    let mut assemble_only = false;
+    let mut positional: Vec<PathBuf> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
         let a = raw[i].to_string_lossy().to_string();
@@ -356,24 +367,140 @@ fn parse_args() -> Args {
                 let v = take(&mut i).to_string_lossy().to_string();
                 platforms = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             }
+            "--assemble" | "--devdir" => {
+                // Optional value: the devdir path (default ~/.local/xcbuild-devdir).
+                let next = raw.get(i + 1).map(|v| v.to_string_lossy().to_string());
+                match next {
+                    Some(v) if !v.starts_with('-') => {
+                        devdir = Some(PathBuf::from(v));
+                        i += 1;
+                    }
+                    _ => devdir = Some(home_dir().join(".local/xcbuild-devdir")),
+                }
+            }
+            "--assemble-only" => assemble_only = true,
             "--help" | "-h" => {
-                println!("Usage: sdk-extract --xip <Xcode.xip> --output <DEVELOPER_DIR> [--platforms a,b,c] [--with-specs <Specifications dir>]");
+                println!("Usage: sdk-extract <Xcode.xip> [output-dir] [--devdir [dir]] [--platforms a,b,c] [--with-specs <Specifications dir>]");
+                println!("       sdk-extract --assemble-only [sdk-dir] [--devdir [dir]]");
+                println!();
+                println!("Extracts the iOS SDK from an Xcode .xip on Linux (no macOS tools).");
+                println!("  output-dir        defaults to ~/.local/xcbuild-sdk");
+                println!("  --devdir [dir]    also assemble the shim DEVELOPER_DIR (default ~/.local/xcbuild-devdir)");
+                println!("  --assemble-only   skip extraction, only assemble the devdir from sdk-dir");
                 exit(0);
             }
+            other if !other.starts_with('-') => positional.push(PathBuf::from(other)),
             _ => fail(format!("unknown argument: {a}")),
         }
         i += 1;
     }
+    let mut positional = positional.into_iter();
+    let xip = if assemble_only {
+        xip.unwrap_or_default()
+    } else {
+        xip.or_else(|| positional.next()).unwrap_or_else(|| fail("missing Xcode .xip path"))
+    };
+    let output = output
+        .or_else(|| positional.next())
+        .unwrap_or_else(|| home_dir().join(".local/xcbuild-sdk"));
     Args {
-        xip: xip.unwrap_or_else(|| fail("missing --xip")),
-        output: output.unwrap_or_else(|| fail("missing --output")),
+        xip,
+        output,
         platforms,
         specs,
+        devdir,
+        assemble_only,
     }
+}
+
+/// Run `assemble-devdir.sh` to build the shim DEVELOPER_DIR from the
+/// extracted SDK. The script ships next to the binaries in an install
+/// (`<prefix>/share/xcbuild/tools/toolchain-shim/`) and in the source tree
+/// (`tools/toolchain-shim/`); the shim binary is located the same way.
+fn assemble_devdir(sdk: &Path, devdir: &Path) -> Result<(), String> {
+    let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let exe_dir = exe.parent().ok_or("cannot find executable directory")?.to_path_buf();
+
+    let script = if let Some(path) = env::var_os("XCBUILD_ASSEMBLE_SCRIPT") {
+        PathBuf::from(path)
+    } else {
+        let candidates = [
+            exe_dir.join("../share/xcbuild/tools/toolchain-shim/assemble-devdir.sh"),
+            exe_dir.join("../../../toolchain-shim/assemble-devdir.sh"),
+        ];
+        candidates
+            .iter()
+            .map(|path| path.to_path_buf())
+            .find(|path| path.exists())
+            .ok_or("assemble-devdir.sh not found (set XCBUILD_ASSEMBLE_SCRIPT)")?
+    };
+
+    // <base>/tools/toolchain-shim/assemble-devdir.sh: <base> is the share
+    // directory for an install, the repository root for a source build.
+    let base = script
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .ok_or("unexpected assemble-devdir.sh location")?
+        .to_path_buf();
+
+    let shim = if let Some(path) = env::var_os("XCBUILD_SHIM_BIN") {
+        PathBuf::from(path)
+    } else {
+        let candidates = [
+            exe_dir.join("shim/toolchain-shim"),
+            exe_dir.join("../bin/shim/toolchain-shim"),
+            exe_dir.join("../../../toolchain-shim/target/release/toolchain-shim"),
+        ];
+        candidates
+            .iter()
+            .map(|path| path.to_path_buf())
+            .find(|path| path.exists())
+            .ok_or("toolchain shim not found (build it or set XCBUILD_SHIM_BIN)")?
+    };
+
+    // xcbuild's own launchers (used by script phases that call xcodebuild).
+    let xcbuild_bin = [exe_dir.join("xcbuild"), exe_dir.join("../../build/xcbuild")]
+        .iter()
+        .map(|path| path.to_path_buf())
+        .find(|path| path.exists())
+        .map(|path| path.parent().map(Path::to_path_buf).unwrap_or_default())
+        .unwrap_or_default();
+
+    let mut command = std::process::Command::new("bash");
+    command.arg(&script).arg(sdk).arg(devdir).arg(&base).arg(&shim);
+    if xcbuild_bin.is_dir() {
+        command.arg(&xcbuild_bin);
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("run {}: {e}", script.display()))?;
+    if !status.success() {
+        return Err(format!("assemble-devdir.sh failed ({status})"));
+    }
+    Ok(())
 }
 
 fn main() {
     let args = parse_args();
+
+    if args.assemble_only {
+        let devdir = args
+            .devdir
+            .clone()
+            .unwrap_or_else(|| home_dir().join(".local/xcbuild-devdir"));
+        eprintln!(
+            "sdk-extract: assembling developer dir at {} from {} ...",
+            devdir.display(),
+            args.output.display()
+        );
+        if let Err(e) = assemble_devdir(&args.output, &devdir) {
+            fail(e);
+        }
+        println!("sdk-extract: developer dir ready: {}", devdir.display());
+        println!("export DEVELOPER_DIR={}", devdir.display());
+        return;
+    }
 
     eprintln!("sdk-extract: parsing xar TOC of {}", args.xip.display());
     let content = parse_xar_content_entry(&args.xip).unwrap_or_else(|e| fail(e));
@@ -418,6 +545,8 @@ fn main() {
 
     let mut materialized: HashMap<(u32, u32), PathBuf> = HashMap::new();
     let (mut files, mut links, mut hardlinks, mut dirs) = (0u32, 0u32, 0u32, 0u32);
+    let mut bytes_written: u64 = 0;
+    let mut next_progress: u64 = 1 << 30; // every GiB
 
     for (idx, ent) in entries.iter().enumerate() {
         if ent.name.ends_with("TRAILER!!!") {
@@ -470,13 +599,18 @@ fn main() {
         let mut rest = Read::by_ref(&mut payload).take(carrier.size);
         let mut dst = File::create(&out_path)
             .unwrap_or_else(|e| fail(format!("create {}: {e}", out_path.display())));
-        io::copy(&mut rest, &mut dst).unwrap_or_else(|e| fail(e));
+        let copied = io::copy(&mut rest, &mut dst).unwrap_or_else(|e| fail(e));
         drop(dst);
         platform::set_file_mode(&out_path, ent.mode & 0o7777);
         if ent.nlink > 1 {
             materialized.insert(key, out_path.clone());
         }
         files += 1;
+        bytes_written += copied;
+        if bytes_written >= next_progress {
+            eprintln!("  extracted {:.1} GiB ({} files) ...", bytes_written as f64 / (1u64 << 30) as f64, files);
+            next_progress += 1 << 30;
+        }
         if idx % 40000 == 0 && idx > 0 {
             eprintln!("  extracted up to entry {idx} ...");
         }
@@ -496,4 +630,21 @@ fn main() {
         "sdk-extract: done. files={files} hardlinks={hardlinks} symlinks={links} dirs={dirs} -> {}",
         args.output.display()
     );
+
+    match args.devdir {
+        Some(devdir) => {
+            eprintln!("sdk-extract: assembling developer dir at {} ...", devdir.display());
+            if let Err(e) = assemble_devdir(&args.output, &devdir) {
+                fail(e);
+            }
+            println!("sdk-extract: developer dir ready: {}", devdir.display());
+            println!("export DEVELOPER_DIR={}", devdir.display());
+        }
+        None => {
+            eprintln!(
+                "Next: sdk-extract {} --devdir   (extract + assemble in one step)",
+                args.xip.display()
+            );
+        }
+    }
 }

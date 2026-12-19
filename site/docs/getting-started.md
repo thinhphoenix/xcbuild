@@ -40,12 +40,15 @@ yourself with your Apple ID (see [the pin](./maintenance.md#pinned-versions))
 and extract it:
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
-bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
-  ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
-  ~/.local/xcbuild/bin/shim/toolchain-shim
+~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 export DEVELOPER_DIR=~/.local/xcbuild-devdir
 ```
+
+`sdk-extract` extracts to `~/.local/xcbuild-sdk` by default and `--devdir`
+assembles the shim developer dir (default `~/.local/xcbuild-devdir`) in the
+same step; both directories can be overridden with positional arguments.
+`sdk-extract --assemble-only` re-assembles the developer dir without
+extracting again.
 
 ## 3. Check the environment
 

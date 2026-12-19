@@ -39,12 +39,13 @@ https://thinhphoenix.github.io/xcbuild/docs/maintenance/ - verify with
 `sha256sum`):
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
-bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
-  ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
-  ~/.local/xcbuild/bin/shim/toolchain-shim
+~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 export DEVELOPER_DIR=~/.local/xcbuild-devdir   # persist in the shell rc file
 ```
+
+`sdk-extract` extracts to `~/.local/xcbuild-sdk` and `--devdir` assembles the
+shim developer dir (default `~/.local/xcbuild-devdir`) in one step;
+`sdk-extract --assemble-only` re-assembles without extracting again.
 
 The Linux Swift toolchain must match the SDK's Swift version (6.4.4 for the
 Xcode 27.3 pin); `SWIFT_BIN` can point the shim at it.

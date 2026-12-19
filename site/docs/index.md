@@ -56,26 +56,31 @@ builds from source), installs to `~/.local/xcbuild`, and links `xcbuild`,
 `xcodebuild`, and `xcrun` into `~/.local/bin`. Make sure `~/.local/bin` is
 on your `PATH` (the installer warns if it is not).
 
-**3. Download Xcode and extract the SDK.** Sign in with your Apple ID at
-<https://developer.apple.com/download/all/> and download the pinned release
-(`Xcode_27.3_Release_Candidate.xip`, SHA-256
+**3. Download Xcode, extract the SDK and assemble the developer dir.**
+Sign in with your Apple ID at <https://developer.apple.com/download/all/> and
+download the pinned release (`Xcode_27.3_Release_Candidate.xip`, SHA-256
 `7307a3ab8971f034b243b66acec488dfa7d783c64338aed7f85bbd4236ee93b0` — verify
 with `sha256sum`). Then, inside WSL:
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
+~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 ```
+
+This extracts to `~/.local/xcbuild-sdk` and assembles the shim developer dir
+at `~/.local/xcbuild-devdir` in one step (pass explicit directories as
+positional/`--devdir` arguments if you want other locations).
 
 (Or re-run the installer with `XCBUILD_XIP=/path/to/Xcode_*.xip` set and it
 does steps 3–4 for you.)
 
-**4. Assemble the shim devdir and activate it:**
+**4. Activate it:**
 
 ```sh
-bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
-  ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
-  ~/.local/xcbuild/bin/shim/toolchain-shim
+export DEVELOPER_DIR=~/.local/xcbuild-devdir
 ```
+
+(`sdk-extract --assemble-only` re-assembles the developer dir without
+extracting again.)
 
 Export `DEVELOPER_DIR` for your shell (add the same line to your rc file
 to persist it — `~/.bashrc`/`~/.zshrc` on bash/zsh, or
@@ -150,11 +155,9 @@ Work inside WSL/Linux, not on /mnt/c.
 2. Ask me for the path of my Xcode .xip (I downloaded it with my Apple ID -
    never ask for my Apple ID). Verify its SHA-256 against
    https://thinhphoenix.github.io/xcbuild/docs/maintenance/
-3. Extract and assemble the developer dir:
-   ~/.local/xcbuild/bin/sdk-extract <xip> ~/.local/xcbuild-sdk
-   bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
-     ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir \
-     ~/.local/xcbuild/share/xcbuild ~/.local/xcbuild/bin/shim/toolchain-shim
+3. Extract the SDK and assemble the developer dir:
+   ~/.local/xcbuild/bin/sdk-extract <xip-path> --devdir
+   (extracts to ~/.local/xcbuild-sdk, assembles ~/.local/xcbuild-devdir)
 4. Persist export DEVELOPER_DIR=~/.local/xcbuild-devdir in my shell rc.
 5. Verify: xcbuild -version, xcbuild -showsdks,
    xcrun --show-sdk-path --sdk iphoneos.

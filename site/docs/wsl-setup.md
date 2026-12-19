@@ -77,6 +77,13 @@ tools/sdk-extract/target/release/sdk-extract \
 Verify the SHA-256 of the `.xip` against the pin in
 `docs/MAINTENANCE.md` before extracting.
 
+One-step alternative (extract + assemble the shim developer dir):
+
+```sh
+tools/sdk-extract/target/release/sdk-extract \
+  ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir ~/spike/devdir-shim
+```
+
 ## 3. Swift 6.4.4 Linux toolchain
 
 The Xcode 27.3 SDK is built with Apple Swift 6.4.4; the open-source

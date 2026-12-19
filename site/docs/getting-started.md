@@ -9,17 +9,27 @@ The long version is [WSL setup](./wsl-setup.md).
 
 ## 1. Install xcbuild
 
+Inside WSL/Linux (this is the real toolchain):
+
 ```sh
 curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 ```
 
 Installs to `~/.local/xcbuild` and links `xcbuild`, `xcodebuild` and `xcrun`
-into `~/.local/bin` (make sure it is on `PATH`). On Windows, the Scoop
-launcher is installed with:
+into `~/.local/bin` (make sure it is on `PATH`).
+
+On Windows only the Scoop launcher is added on top (it forwards
+`xcbuild`/`xcodebuild` into WSL, Arch by default; set `XCBUILD_WSL_DISTRO`
+for another distro). Run it in PowerShell **after** the Linux side above:
 
 ```powershell
 irm https://xcbuild.chila.io.vn/install.ps1 | iex
+# or install the manifest directly:
+scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
+
+The launcher is a one-time install; updating the Linux side is done with the
+`curl` command above.
 
 ## 2. Provide an Apple SDK
 

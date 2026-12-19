@@ -33,6 +33,12 @@ const config: Config = {
   onBrokenLinks: 'warn',
   onBrokenAnchors: 'warn',
 
+  // Google Search Console ownership verification (same token as the
+  // domain's DNS TXT record).
+  metadata: [
+    {name: 'google-site-verification', content: 'TnHMzAmCXoRIxf1ao4PuvLYNjO6xYEcXM7qHwc3DFMs'},
+  ],
+
   // The pages are plain CommonMark copied from the repository: parse `.md`
   // as CommonMark (MDX only for `.mdx`), so autolinks like
   // <https://example.com> and inline HTML are not treated as JSX.

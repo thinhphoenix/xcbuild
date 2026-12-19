@@ -65,6 +65,7 @@ clang/lld/Swift, so an existing Xcode project builds unchanged.
 ## Next steps
 
 - [Getting started](./getting-started.md)
+- [FAQ](./faq.md)
 - [WSL setup](./wsl-setup.md)
 - [Supported / limitations](./maintenance.md)
 - [Troubleshooting](./troubleshooting.md)

@@ -2,6 +2,10 @@
 
 # xcbuild for Linux (iOS builds without a Mac)
 
+[![Release](https://img.shields.io/github/v/release/thinhphoenix/xcbuild)](https://github.com/thinhphoenix/xcbuild/releases)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20WSL-blue)](#installation)
+[![License](https://img.shields.io/badge/license-BSD-blue)](LICENSE)
+
 An Xcode-compatible build system for **building iOS projects on Linux/WSL2** —
 `.xcodeproj`/`.xcworkspace` builds to unsigned `.app`, then signed `.ipa`,
 covering ObjC, Swift, Capacitor, React Native, and Flutter (Debug).

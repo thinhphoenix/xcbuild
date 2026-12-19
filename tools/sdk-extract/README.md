@@ -7,10 +7,13 @@ from an Apple Xcode `.xip` installer on Linux — no macOS tools involved.
 
 ```sh
 cargo build --release
-./target/release/sdk-extract \
-  --xip ~/Downloads/Xcode_27.3_Release_Candidate.xip \
-  --output ~/Developer/Xcode27.3 \
-  --with-specs <repo>/Specifications
+./target/release/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/Developer/Xcode27.3
+```
+
+Extract and assemble the shim developer dir in one step:
+
+```sh
+./target/release/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 ```
 
 Then point the build at the result:

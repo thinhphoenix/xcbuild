@@ -69,6 +69,13 @@ tools/sdk-extract/target/release/sdk-extract \
 Kiểm tra SHA-256 của `.xip` với pin trong `docs/MAINTENANCE.md` trước khi
 extract.
 
+Cách gọn hơn (extract + assemble shim developer dir trong một lệnh):
+
+```sh
+./build/xcbuild extract \
+  ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir ~/spike/devdir-shim
+```
+
 ## 3. Swift 6.4.4 Linux toolchain
 
 SDK Xcode 27.3 được build bằng Apple Swift 6.4.4; frontend mã nguồn mở từ

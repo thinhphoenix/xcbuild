@@ -85,6 +85,29 @@ resolveProductIdentifier(pbxproj::PBX::Project::shared_ptr const &project, std::
     return ext::nullopt;
 }
 
+ext::optional<pbxproj::PBX::Target::shared_ptr> Build::Context::
+resolveProductReference(pbxproj::PBX::FileReference::shared_ptr const &reference) const
+{
+    if (reference == nullptr) {
+        return ext::nullopt;
+    }
+
+    for (auto const &entry : _workspaceContext.projects()) {
+        pbxproj::PBX::Project::shared_ptr const &project = entry.second;
+        for (pbxproj::PBX::Target::shared_ptr const &target : project->targets()) {
+            if (target->type() != pbxproj::PBX::Target::Type::Native) {
+                continue;
+            }
+            pbxproj::PBX::NativeTarget::shared_ptr nativeTarget = std::static_pointer_cast<pbxproj::PBX::NativeTarget>(target);
+            if (nativeTarget->productReference() == reference) {
+                return target;
+            }
+        }
+    }
+
+    return ext::nullopt;
+}
+
 pbxsetting::Level Build::Context::
 actionSettings(void) const
 {

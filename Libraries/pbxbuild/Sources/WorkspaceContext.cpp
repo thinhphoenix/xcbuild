@@ -168,9 +168,24 @@ LoadConfigurationFiles(
         if (pbxproj::PBX::FileReference::shared_ptr const &configurationReference = buildConfiguration->baseConfigurationReference()) {
             std::string configurationPath = environment.expand(configurationReference->resolve());
 
+            /*
+             * CocoaPods generates paths that mix a plugin symlink with
+             * `..` components; the kernel resolves `..` against the symlink
+             * target, so the literal path may not exist while its lexical
+             * normalization does.
+             */
+            if (!filesystem->exists(configurationPath)) {
+                std::string normalized = FSUtil::NormalizePath(configurationPath);
+                if (normalized != configurationPath && filesystem->exists(normalized)) {
+                    configurationPath = normalized;
+                }
+            }
+
             /* Load the configuration file. */
             if (ext::optional<pbxsetting::XC::Config> configuration = pbxsetting::XC::Config::Load(filesystem, environment, configurationPath)) {
                 configs->insert({ buildConfiguration, *configuration });
+            } else {
+                fprintf(stderr, "warning: unable to load configuration file %s\n", configurationPath.c_str());
             }
         }
     }

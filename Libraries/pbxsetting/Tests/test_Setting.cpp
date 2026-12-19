@@ -91,6 +91,21 @@ TEST(Setting, Parse)
     EXPECT_EQ(altcond2->condition().values().find("sdk")->second, "ansdk*");
 }
 
+TEST(Setting, SplitName)
+{
+    std::pair<std::string, pbxsetting::Condition> plain = Setting::SplitName("OTHER_CFLAGS");
+    EXPECT_EQ(plain.first, "OTHER_CFLAGS");
+    EXPECT_EQ(plain.second.values().size(), 0);
+
+    std::pair<std::string, pbxsetting::Condition> conditional = Setting::SplitName("FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*,arch=arm64]");
+    EXPECT_EQ(conditional.first, "FRAMEWORK_SEARCH_PATHS");
+    ASSERT_EQ(conditional.second.values().size(), 2);
+    ASSERT_NE(conditional.second.values().find("sdk"), conditional.second.values().end());
+    EXPECT_EQ(conditional.second.values().find("sdk")->second, "iphoneos*");
+    ASSERT_NE(conditional.second.values().find("arch"), conditional.second.values().end());
+    EXPECT_EQ(conditional.second.values().find("arch")->second, "arm64");
+}
+
 TEST(Setting, ParseBracketsInValue)
 {
     /*

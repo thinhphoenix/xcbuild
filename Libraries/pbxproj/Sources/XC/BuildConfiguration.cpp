@@ -54,7 +54,8 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
         for (size_t n = 0; n < BS->count(); n++) {
             auto BSk = BS->key(n);
             auto BSv = BS->value(BSk);
-            pbxsetting::Setting setting = pbxsetting::Setting::Create(BSk, pbxsetting::Value::FromObject(BSv));
+            std::pair<std::string, pbxsetting::Condition> split = pbxsetting::Setting::SplitName(BSk);
+            pbxsetting::Setting setting = pbxsetting::Setting(split.first, split.second, pbxsetting::Value::FromObject(BSv));
             settings.push_back(setting);
         }
         _buildSettings = pbxsetting::Level(settings);

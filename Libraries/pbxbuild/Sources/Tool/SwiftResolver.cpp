@@ -535,7 +535,21 @@ AppendUnderlyingModule(
                  */
                 std::string finalUmbrellaPath = FSUtil::GetDirectoryName(moduleMap->finalPath()) + "/" + umbrellaHeaderName;
                 if (finalUmbrellaPath != umbrellaPath) {
-                    auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(finalUmbrellaPath, foundUmbrella));
+                    /*
+                     * The Swift classes of the module live in
+                     * <Module>-Swift.h, which the module map does not
+                     * declare. Include it from the umbrella when it
+                     * exists: at the pod's own Swift compile time it does
+                     * not exist yet (a missing header would fail the
+                     * module), while consumers compile later, when it has
+                     * been generated.
+                     */
+                    std::string swiftHeaderName = moduleName + "-Swift.h";
+                    std::string include = "\n#if __has_include(\"" + swiftHeaderName + "\")\n#import \"" + swiftHeaderName + "\"\n#endif\n";
+                    auxiliaryFiles->push_back(Tool::AuxiliaryFile(finalUmbrellaPath, {
+                        Tool::AuxiliaryFile::Chunk::File(foundUmbrella),
+                        Tool::AuxiliaryFile::Chunk::Data(std::vector<uint8_t>(include.begin(), include.end())),
+                    }));
                 }
             } else {
                 fprintf(stderr, "warning: umbrella header '%s' for underlying module '%s' not found near module map\n", umbrellaHeaderName.c_str(), moduleName.c_str());

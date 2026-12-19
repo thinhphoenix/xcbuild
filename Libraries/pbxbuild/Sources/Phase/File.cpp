@@ -13,11 +13,13 @@
 #include <pbxbuild/Build/Environment.h>
 #include <pbxbuild/FileTypeResolver.h>
 #include <libutil/Filesystem.h>
+#include <libutil/FSUtil.h>
 
 namespace Phase = pbxbuild::Phase;
 namespace Target = pbxbuild::Target;
 namespace Tool = pbxbuild::Tool;
 namespace Build = pbxbuild::Build;
+using libutil::FSUtil;
 using pbxbuild::FileTypeResolver;
 using libutil::Filesystem;
 
@@ -47,7 +49,42 @@ ResolveBuildFiles(Filesystem const *filesystem, Phase::Environment const &phaseE
             case pbxproj::PBX::GroupItem::Type::FileReference: {
                 pbxproj::PBX::FileReference::shared_ptr const &fileReference = std::static_pointer_cast <pbxproj::PBX::FileReference> (buildFile->fileRef());
 
-                std::string path = environment.expand(fileReference->resolve());
+                /*
+                 * A product of another target (a file reference in a Products
+                 * group, sourceTree BUILT_PRODUCTS_DIR) lives in the producing
+                 * target's build directory, which can differ from this
+                 * target's (CocoaPods gives each pod its own
+                 * CONFIGURATION_BUILD_DIR). Resolve it with that target's
+                 * environment, like Xcode does through the target graph.
+                 */
+                std::string path;
+                if (fileReference->sourceTree() == "BUILT_PRODUCTS_DIR") {
+                    ext::optional<pbxproj::PBX::Target::shared_ptr> productTarget = buildContext.resolveProductReference(fileReference);
+                    if (productTarget) {
+                        ext::optional<Target::Environment> productEnvironment = buildContext.targetEnvironment(buildEnvironment, *productTarget);
+                        if (productEnvironment) {
+                            path = productEnvironment->environment().expand(fileReference->resolve());
+                        }
+                    }
+                }
+                if (path.empty()) {
+                    path = environment.expand(fileReference->resolve());
+                }
+
+                /*
+                 * CocoaPods sometimes generates paths that mix a plugin
+                 * symlink with `..` components. The kernel resolves `..`
+                 * against the symlink target, so the literal path does not
+                 * exist; its lexical normalization is what the project
+                 * generator meant. Only fall back when the literal path is
+                 * missing and the normalized one exists.
+                 */
+                if (!filesystem->exists(path)) {
+                    std::string normalized = FSUtil::NormalizePath(path);
+                    if (normalized != path && filesystem->exists(normalized)) {
+                        path = normalized;
+                    }
+                }
                 pbxspec::PBX::FileType::shared_ptr fileType = FileTypeResolver::Resolve(filesystem, buildEnvironment.specManager(), { pbxspec::Manager::AnyDomain() }, fileReference, path);
 
                 Target::BuildRules::BuildRule::shared_ptr buildRule = buildRules.resolve(fileType, path);

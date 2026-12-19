@@ -85,22 +85,32 @@ Parse(std::string const &string)
     std::string name = string.substr(0, equal);
     std::string value = string.substr(equal + 1);
 
+    std::pair<std::string, Condition> split = SplitName(name);
+    libutil::trim(value);
+
+    return Setting(split.first, split.second, Value::Parse(value));
+}
+
+std::pair<std::string, Condition> Setting::
+SplitName(std::string const &name)
+{
     /*
      * Parse the conditions in the name: one or more `[key=value,...]` groups
      * between the setting name and the assignment.
      */
     std::unordered_map<std::string, std::string> conditions;
 
-    size_t open = name.find('[');
+    std::string base = name;
+    size_t open = base.find('[');
     if (open != std::string::npos) {
         size_t position = open;
-        while (position < name.size()) {
-            size_t close = name.find(']', position);
+        while (position < base.size()) {
+            size_t close = base.find(']', position);
             if (close == std::string::npos) {
                 break;
             }
 
-            std::string group = name.substr(position + 1, close - position - 1);
+            std::string group = base.substr(position + 1, close - position - 1);
             size_t begin = 0;
             while (begin <= group.size()) {
                 size_t end = group.find(',', begin);
@@ -124,13 +134,12 @@ Parse(std::string const &string)
             position = close + 1;
         }
 
-        name = name.substr(0, open);
+        base = base.substr(0, open);
     }
 
-    libutil::trim(name);
-    libutil::trim(value);
+    libutil::trim(base);
 
-    return Setting(name, Condition(conditions), Value::Parse(value));
+    return std::make_pair(base, Condition(conditions));
 }
 
 Setting Setting::

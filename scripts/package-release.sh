@@ -47,7 +47,7 @@ mkdir -p "$STAGE/bin/shim" "$STAGE/lib" "$STAGE/libexec" "$STAGE/share/xcbuild"
 
 # Real binaries + libraries.
 cp "$BUILD_DIR/xcbuild" "$BUILD_DIR/xcrun" "$STAGE/libexec/"
-for b in "$BUILD_DIR"/builtin-*; do
+for b in "$BUILD_DIR"/builtin-* "$BUILD_DIR/dependency-info-tool"; do
   [ -e "$b" ] && cp "$b" "$STAGE/libexec/"
 done
 # Keep only xcbuild's own libraries (drop gtest).

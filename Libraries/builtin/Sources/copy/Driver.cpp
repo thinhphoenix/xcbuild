@@ -124,7 +124,17 @@ Run(Filesystem *filesystem, Options const &options, std::string const &workingDi
         input = FSUtil::ResolveRelativePath(input, workingDirectory);
 
         if (options.resolveSrcSymlinks()) {
-            input = filesystem->resolvePath(input);
+            std::string resolved = filesystem->resolvePath(input);
+            if (!resolved.empty()) {
+                input = resolved;
+            } else {
+                /* realpath fails when a symlink component is followed by
+                 * `..` (the kernel applies `..` to the symlink target, not
+                 * to the project directory), as CocoaPods-generated paths
+                 * do. Fall back to lexical normalization, which is what the
+                 * project generator intended. */
+                input = FSUtil::NormalizePath(input);
+            }
         }
 
         if (filesystem->type(input) != Filesystem::Type::Directory && !filesystem->isReadable(input)) {

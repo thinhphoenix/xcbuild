@@ -192,36 +192,77 @@ resolveAssignment(Condition const &condition, std::string const &setting) const
 std::string Environment::
 expand(Value const &value, Condition const &condition) const
 {
-    return resolveValue(condition, value, { false });
+    return resolveValue(condition.values().empty() ? effectiveCondition() : condition, value, { false });
 }
 
 std::string Environment::
 expand(Value const &value) const
 {
-    return expand(value, Condition::Empty());
+    return expand(value, effectiveCondition());
 }
 
 std::string Environment::
 resolve(std::string const &setting, Condition const &condition) const
 {
-    return resolveAssignment(condition, setting);
+    return resolveAssignment(condition.values().empty() ? effectiveCondition() : condition, setting);
 }
 
 std::string Environment::
 resolve(std::string const &setting) const
 {
-    return resolve(setting, Condition::Empty());
+    return resolve(setting, effectiveCondition());
+}
+
+Condition Environment::
+effectiveCondition() const
+{
+    /*
+     * Conditional settings ([sdk=iphoneos*], [arch=arm64], ...) are
+     * evaluated against the build context. Resolve the condition keys
+     * unconditionally (Condition::Empty()) so this cannot recurse.
+     */
+    std::unordered_map<std::string, std::string> values;
+    auto add = [&](std::string const &key, std::string const &setting) {
+        std::string value = resolveAssignment(Condition::Empty(), setting);
+        if (!value.empty()) {
+            values[key] = value;
+        }
+    };
+    /*
+     * `[sdk=iphoneos*]` is matched against the SDK's canonical name
+     * (`iphoneos`, `iphoneos27.3`, ...), not against the SDK path that
+     * SDKROOT holds.
+     */
+    std::string sdkRoot = resolveAssignment(Condition::Empty(), "SDKROOT");
+    if (!sdkRoot.empty()) {
+        std::string sdkName = FSUtil::GetBaseName(sdkRoot);
+        if (sdkName.empty()) {
+            sdkName = sdkRoot;
+        }
+        std::transform(sdkName.begin(), sdkName.end(), sdkName.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (sdkName.size() > 4 && sdkName.compare(sdkName.size() - 4, 4, ".sdk") == 0) {
+            sdkName.resize(sdkName.size() - 4);
+        }
+        values["sdk"] = sdkName;
+    }
+    add("arch", "CURRENT_ARCH");
+    add("config", "CONFIGURATION");
+    add("configuration", "CONFIGURATION");
+    add("variant", "CURRENT_VARIANT");
+    add("platform", "PLATFORM_NAME");
+    return Condition(values);
 }
 
 std::unordered_map<std::string, std::string> Environment::
 computeValues(Condition const &condition) const
 {
     std::unordered_map<std::string, std::string> values;
+    Condition const &context = condition.values().empty() ? effectiveCondition() : condition;
 
     for (Level const &level : _levels) {
         for (Setting const &setting : level.settings()) {
             if (values.find(setting.name()) == values.end()) {
-                values[setting.name()] = resolve(setting.name(), condition);
+                values[setting.name()] = resolve(setting.name(), context);
             }
         }
     }

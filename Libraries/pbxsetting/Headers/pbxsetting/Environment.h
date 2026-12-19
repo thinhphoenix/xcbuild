@@ -89,6 +89,7 @@ private:
     std::string resolveValue(Condition const &condition, Value const &value, InheritanceContext const &context) const;
     std::string resolveInheritance(Condition const &condition, InheritanceContext const &context) const;
     std::string resolveAssignment(Condition const &condition, std::string const &setting) const;
+    Condition effectiveCondition() const;
 };
 
 }

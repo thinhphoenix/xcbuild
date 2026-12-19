@@ -156,6 +156,26 @@ TEST(Environment, Value)
     EXPECT_EQ(env.expand(Value::Parse("$(ONE)-$(TWO)")), "one-two");
 }
 
+TEST(Environment, ConditionalSettings)
+{
+    Environment environment;
+    environment.insertBack(Level({
+        Setting::Parse("SDKROOT", "/sdk/iPhoneOS27.3.sdk"),
+        Setting::Parse("CURRENT_ARCH", "arm64"),
+        Setting::Parse("CONFIGURATION", "Debug"),
+    }), false);
+    environment.insertBack(Level({
+        *Setting::Parse("FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = /framework/iphoneos"),
+        *Setting::Parse("FRAMEWORK_SEARCH_PATHS[sdk=macosx*] = /framework/macosx"),
+        *Setting::Parse("ARCH_SETTING[arch=arm64] = arm64-value"),
+        *Setting::Parse("ARCH_SETTING[arch=x86_64] = x86-value"),
+        *Setting::Parse("CONFIG_SETTING[config=Debug] = debug-value"),
+    }), false);
+    EXPECT_EQ(environment.resolve("FRAMEWORK_SEARCH_PATHS"), "/framework/iphoneos");
+    EXPECT_EQ(environment.resolve("ARCH_SETTING"), "arm64-value");
+    EXPECT_EQ(environment.resolve("CONFIG_SETTING"), "debug-value");
+}
+
 TEST(Environment, Default)
 {
     Environment env;

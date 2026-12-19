@@ -407,6 +407,10 @@ build(
      * at this point because that includes the EFFECTIVE_PLATFORM_NAME, but we don't have a platform.
      */
     std::string intermediatesDirectory = environment.resolve("OBJROOT");
+    if (!filesystem->createDirectory(intermediatesDirectory, true)) {
+        fprintf(stderr, "error: unable to create %s\n", intermediatesDirectory.c_str());
+        return false;
+    }
     std::string ninjaPath = intermediatesDirectory + "/" + "build.ninja";
     std::string configurationHashPath = intermediatesDirectory + "/" + ".ninja-configuration";
 
@@ -414,7 +418,12 @@ build(
      * Find the dependency info tool.
      */
     std::string executableRoot = FSUtil::GetDirectoryName(processContext->executablePath());
-    std::string dependencyInfoToolPath = *NinjaBuiltinExecutablePath(processContext, filesystem, "dependency-info-tool");
+    ext::optional<std::string> dependencyInfoTool = NinjaBuiltinExecutablePath(processContext, filesystem, "dependency-info-tool");
+    if (!dependencyInfoTool) {
+        fprintf(stderr, "error: unable to find dependency-info-tool\n");
+        return false;
+    }
+    std::string dependencyInfoToolPath = *dependencyInfoTool;
 
     /*
      * If the Ninja file needs to be generated, generate it.

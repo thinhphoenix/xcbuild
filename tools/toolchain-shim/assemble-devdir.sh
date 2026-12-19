@@ -25,6 +25,16 @@ else
   ln -sfn "$REPO/Specifications" "$OUT/Library/Xcode/Specifications"
 fi
 
+# The driver reads BuiltInBuildRules.plist flat from the specifications
+# directory (<devdir>/Library/Xcode/Specifications/BuiltInBuildRules.plist),
+# while the SDK keeps it under BuildRules/. Without it there are no C/C++/
+# ObjC compiler build rules at all. sdk-extract also flattens it; this
+# covers devdirs assembled from older extracted trees.
+SPECS="$OUT/Library/Xcode/Specifications"
+if [ ! -e "$SPECS/BuiltInBuildRules.plist" ] && [ -e "$SPECS/BuildRules/BuiltInBuildRules.plist" ]; then
+  cp "$SPECS/BuildRules/BuiltInBuildRules.plist" "$SPECS/BuiltInBuildRules.plist"
+fi
+
 # Toolchain metadata + resource libs from the extracted tree.
 SRC_TC="$EXTRACTED/Toolchains/XcodeDefault.xctoolchain"
 if [ -e "$SRC_TC/ToolchainInfo.plist" ]; then

@@ -123,6 +123,14 @@ public:
      */
     ext::optional<std::pair<pbxproj::PBX::Target::shared_ptr, pbxproj::PBX::FileReference::shared_ptr>>
     resolveProductIdentifier(pbxproj::PBX::Project::shared_ptr const &project, std::string const &identifier) const;
+
+    /*
+     * Finds the target that produces a given product file reference (a file
+     * reference in a project's Products group), across every project in the
+     * workspace.
+     */
+    ext::optional<pbxproj::PBX::Target::shared_ptr>
+    resolveProductReference(pbxproj::PBX::FileReference::shared_ptr const &reference) const;
 };
 
 }

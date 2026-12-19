@@ -13,6 +13,7 @@
 #include <pbxsetting/Value.h>
 
 #include <string>
+#include <utility>
 #include <ext/optional>
 
 namespace pbxsetting {
@@ -89,6 +90,15 @@ public:
      */
     static Setting
     Parse(std::string const &key, std::string const &value);
+
+    /*
+     * Splits a setting name with conditions (`NAME[sdk=iphoneos*,arch=arm64]`)
+     * into the base name and the condition. A name without brackets has an
+     * empty condition. Used by callers that build a setting from a structured
+     * value, such as project file dictionaries.
+     */
+    static std::pair<std::string, Condition>
+    SplitName(std::string const &name);
 };
 
 }

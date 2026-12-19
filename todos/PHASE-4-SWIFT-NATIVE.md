@@ -22,7 +22,7 @@ Goal: Swift/SwiftUI projects build unsigned on Linux. Gated on the Phase 1 S3 sp
   extracted Xcode toolchain: `-resource-dir <DEVELOPER_DIR>/Toolchains/
   XcodeDefault.xctoolchain/usr/lib/swift` (same mechanism as xtool's
   `swiftResourcesPath` / `SWIFT_RESOURCE_DIR` platform patch, and
-  diagnostics doctor's overlay merge). The shim's `swiftc` mode derives
+  other toolchains' overlay merge). The shim's `swiftc` mode derives
   this path by walking ancestors of the `-sdk` argument.
 - Spec: added `SWIFT_VERSION` option (`-swift-version`, normalized by
   the shim to `-language-mode X` for X.0 values, which swiftc 6.4

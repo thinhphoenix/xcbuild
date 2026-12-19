@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <stdlib.h>
 
 using xcexecution::NinjaExecutor;
 using xcexecution::Parameters;
@@ -216,6 +217,29 @@ NinjaInvocationOutputs(pbxbuild::Tool::Invocation const &invocation)
     return outputs;
 }
 
+/*
+ * Ninja canonicalizes paths, so a trailing slash (a MkDir output) refers to
+ * the same entry as the bare directory path (a copy output); compare this
+ * form when deduplicating outputs.
+ */
+static std::string
+NinjaCanonicalOutput(std::string output)
+{
+    // Collapse repeated separators ("a//b" -> "a/b"), as Ninja does.
+    std::string collapsed;
+    collapsed.reserve(output.size());
+    for (char c : output) {
+        if (c == '/' && !collapsed.empty() && collapsed.back() == '/') {
+            continue;
+        }
+        collapsed.push_back(c);
+    }
+    while (!collapsed.empty() && collapsed.back() == '/') {
+        collapsed.pop_back();
+    }
+    return collapsed;
+}
+
 static void
 WriteNinjaRegenerate(
     ninja::Writer *writer,
@@ -223,7 +247,6 @@ WriteNinjaRegenerate(
     std::string const &executablePath,
     std::string const &workingDirectory,
     std::string const &ninjaPath,
-    std::string const &configurationHashPath,
     std::vector<std::string> const &inputPaths)
 {
     /*
@@ -251,7 +274,6 @@ WriteNinjaRegenerate(
         exec += " " + Escape::Shell(arg);
     }
     std::vector<ninja::Value> inputPathValues;
-    inputPathValues.push_back(ninja::Value::String(configurationHashPath));
     for (std::string const &inputPath : inputPaths) {
         inputPathValues.push_back(ninja::Value::String(inputPath));
     }
@@ -423,6 +445,20 @@ build(
         }
 
         /*
+         * Write out the configuration hash for the parameters in the Ninja
+         * before generating the Ninja file. The hash is an input of the
+         * regenerate rule, and buildAction writes build.ninja last, so writing
+         * the hash afterward would leave it newer than its own output and
+         * Ninja would regenerate the manifest forever.
+         */
+        std::string hashContents = buildParameters.canonicalHash();
+        auto contents = std::vector<uint8_t>(hashContents.begin(), hashContents.end());
+        if (!filesystem->write(contents, configurationHashPath)) {
+            fprintf(stderr, "error: failed to generate ninja configuration hash\n");
+            return false;
+        }
+
+        /*
          * Generate the Ninja file.
          */
         bool result = buildAction(
@@ -434,21 +470,12 @@ build(
             *targetGraph,
             dependencyInfoToolPath,
             ninjaPath,
-            configurationHashPath,
             intermediatesDirectory);
 
         if (!result) {
+            /* Do not leave a matching hash for a partially generated Ninja file. */
+            filesystem->removeFile(configurationHashPath);
             fprintf(stderr, "error: failed to generate build.ninja\n");
-            return false;
-        }
-
-        /*
-         * Write out the configuration hash for the parameters in the Ninja.
-         */
-        std::string hashContents = buildParameters.canonicalHash();
-        auto contents = std::vector<uint8_t>(hashContents.begin(), hashContents.end());
-        if (!filesystem->write(contents, configurationHashPath)) {
-            fprintf(stderr, "error: failed to generate ninja configuration hash\n");
             return false;
         }
     }
@@ -495,7 +522,25 @@ build(
             arguments.push_back("-n");
         }
 
-        // TODO(grp): Pass number of jobs if specified.
+        /*
+         * Optionally cap parallelism: Swift and C++ compiles can each use
+         * gigabytes of memory, so Ninja's default (cores + 2 jobs) can
+         * exhaust a small WSL VM. XCBUILD_NINJA_JOBS=<positive count>.
+         */
+        if (char const *jobs = getenv("XCBUILD_NINJA_JOBS")) {
+            std::string value = jobs;
+            bool valid = !value.empty() && value.size() <= 4;
+            for (char c : value) {
+                if (c < '0' || c > '9') {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid && value != "0") {
+                arguments.push_back("-j");
+                arguments.push_back(value);
+            }
+        }
 
         /*
          * Run Ninja and return if it failed. Ninja itself does the build.
@@ -524,7 +569,6 @@ buildAction(
     pbxbuild::DirectedGraph<pbxproj::PBX::Target::shared_ptr> const &targetGraph,
     std::string const &dependencyInfoToolPath,
     std::string const &ninjaPath,
-    std::string const &configurationHashPath,
     std::string const &intermediatesDirectory)
 {
     /*
@@ -633,20 +677,6 @@ buildAction(
         writer.subninja(ninja::Value::String(targetPath));
 
         /*
-         * As described above, the target's finish depends on all of the invocation outputs.
-         */
-        std::unordered_set<std::string> invocationOutputs;
-        for (pbxbuild::Tool::Invocation const &invocation : phaseInvocations.invocations()) {
-            if (!invocation.executable()) {
-                /* No outputs. */
-                continue;
-            }
-
-            std::vector<std::string> outputs = NinjaInvocationOutputs(invocation);
-            invocationOutputs.insert(outputs.begin(), outputs.end());
-        }
-
-        /*
          * Add phony rules for input dependencies that we don't know if they exist.
          * This can come up, for example, for user-specified custom script inputs.
          * However, avoid adding the phony invocation if a real output *does* include
@@ -654,21 +684,40 @@ buildAction(
          */
         for (pbxbuild::Tool::Invocation const &invocation : phaseInvocations.invocations()) {
             for (std::string const &phonyInput : invocation.phonyInputs()) {
-                if (invocationOutputs.find(phonyInput) == invocationOutputs.end()) {
-                    writer.build({ ninja::Value::String(phonyInput) }, "phony", { });
-                }
+                _pendingPhonyInputs.insert(NinjaCanonicalOutput(phonyInput));
             }
         }
 
         /*
-         * Add the phony target for ending this target's build.
+         * Add the phony target for ending this target's build. A target with
+         * no executable invocations has no phase targets; depend on the
+         * auxiliary-files checkpoint so it still orders correctly.
          */
+        bool hasInvocations = false;
         uint32_t maxInvocationPriority = 0;
         for (pbxbuild::Tool::Invocation const &invocation : phaseInvocations.invocations()) {
+            if (!invocation.executable()) {
+                continue;
+            }
+            hasInvocations = true;
             maxInvocationPriority = std::max(maxInvocationPriority, invocation.priority());
         }
         std::string targetFinish = TargetNinjaFinish(target);
-        writer.build({ ninja::Value::String(targetFinish) }, "phony", { ninja::Value::String(TargetPhaseNinjaFinish(target, maxInvocationPriority)) });
+        std::string targetFinishDependency = hasInvocations
+            ? TargetPhaseNinjaFinish(target, maxInvocationPriority)
+            : targetWriteAuxiliaryFiles;
+        writer.build({ ninja::Value::String(targetFinish) }, "phony", { ninja::Value::String(targetFinishDependency) });
+    }
+
+    /*
+     * Write the deferred phony rules for script-phase inputs now that every
+     * target has been processed: a path that some target really produces must
+     * not get a second (phony) rule for the same output.
+     */
+    for (std::string const &phonyInput : _pendingPhonyInputs) {
+        if (_claimedOutputs.find(phonyInput) == _claimedOutputs.end()) {
+            writer.build({ ninja::Value::String(phonyInput) }, "phony", { });
+        }
     }
 
     /*
@@ -685,7 +734,6 @@ buildAction(
         processContext->executablePath(),
         processContext->currentDirectory(),
         ninjaPath,
-        configurationHashPath,
         inputPaths);
 
     /*
@@ -732,25 +780,66 @@ buildTargetInvocations(
      * Write auxiliary files to run first.
      */
     std::map<std::string, pbxbuild::Tool::AuxiliaryFile::Chunk const *> auxiliaryFileChunks;
+    /*
+     * Outputs already produced by real invocations: an auxiliary file that
+     * writes the same path would be a second Ninja rule for one output
+     * ("multiple rules generate ..."), which Ninja rejects. The invocation
+     * (a build phase product) is authoritative, so skip that auxiliary file.
+     * Ninja canonicalizes paths (a trailing slash denotes the same entry as
+     * the directory itself, e.g. a MkDir output vs a copy), so compare the
+     * canonical form.
+     */
+    std::unordered_set<std::string> invocationOutputsSet;
+    for (pbxbuild::Tool::Invocation const &invocation : invocations) {
+        std::vector<std::string> invocationOutputs = NinjaInvocationOutputs(invocation);
+        for (std::string const &output : invocationOutputs) {
+            invocationOutputsSet.insert(NinjaCanonicalOutput(output));
+        }
+    }
+
+    std::unordered_set<std::string> writtenAuxiliaryFiles;
     for (pbxbuild::Tool::AuxiliaryFile const &auxiliaryFile : auxiliaryFiles) {
+        if (invocationOutputsSet.find(NinjaCanonicalOutput(auxiliaryFile.path())) != invocationOutputsSet.end()) {
+            continue;
+        }
+        if (!writtenAuxiliaryFiles.insert(NinjaCanonicalOutput(auxiliaryFile.path())).second) {
+            continue;
+        }
         if (!buildAuxiliaryFile(&writer, auxiliaryFile, targetBegin, temporaryDirectory, auxiliaryFileChunks)) {
             return false;
         }
     }
 
     /*
-     * Group every invocation in target by its phase priority.
+     * Add the build command for each invocation, collecting the outputs each
+     * one actually registers with Ninja (a duplicate may be redirected to a
+     * private phony output) so the phase ordering rules depend on them.
      */
     std::map<int, std::unordered_set<std::string>, std::less<uint32_t>> priorityToOutputs;
     for (pbxbuild::Tool::Invocation const &invocation : invocations) {
-        std::vector<std::string> invocationOutputs = NinjaInvocationOutputs(invocation);
-        if (!invocationOutputs.empty()) {
-            priorityToOutputs[invocation.priority()].insert(invocationOutputs.begin(), invocationOutputs.end());
+        // TODO(grp): This should perhaps be a separate flag for a 'phony' invocation.
+        if (!invocation.executable()) {
+            continue;
         }
+
+        /* Find invocation executable. */
+        ext::optional<std::string> executablePath = NinjaExecutablePath(processContext, filesystem, targetEnvironment.executablePaths(), *invocation.executable());
+        if (!executablePath) {
+            fprintf(stderr, "unable to find executable: %s\n", invocation.executable()->builtin().value_or(invocation.executable()->external().value_or("<NONE>")).c_str());
+
+            return false;
+        }
+
+        /* Write invocations to run after auxiliary files. */
+        std::vector<std::string> writtenOutputs;
+        if (!buildInvocation(&writer, invocation, *executablePath, dependencyInfoToolPath, temporaryDirectory, TargetPhaseNinjaBegin(target, invocation.priority()), &_claimedOutputs, &_duplicateInvocations, &writtenOutputs)) {
+            return false;
+        }
+        priorityToOutputs[invocation.priority()].insert(writtenOutputs.begin(), writtenOutputs.end());
     }
 
     /*
-     * Write phony targets for start and end of each phase priorities.
+     * Write phony targets for start and end of each phase priority.
      */
     ninja::Value previousPhase = ninja::Value::String(targetWriteAuxiliaryFiles);
     for (auto const &priorityMappedOutputs : priorityToOutputs) {
@@ -772,27 +861,6 @@ buildTargetInvocations(
 
         // update previous phase so that next phase can depend upon it.
         previousPhase = targetPhaseFinish;
-    }
-
-    /*
-     * Add the build command for each invocation.
-     */
-    for (pbxbuild::Tool::Invocation const &invocation : invocations) {
-        // TODO(grp): This should perhaps be a separate flag for a 'phony' invocation.
-        if (invocation.executable()) {
-            /* Find invocation executable. */
-            ext::optional<std::string> executablePath = NinjaExecutablePath(processContext, filesystem, targetEnvironment.executablePaths(), *invocation.executable());
-            if (!executablePath) {
-                fprintf(stderr, "unable to find executable: %s\n", invocation.executable()->builtin().value_or(invocation.executable()->external().value_or("<NONE>")).c_str());
-
-                return false;
-            }
-
-            /* Write invocations to run after auxiliary files. */
-            if (!buildInvocation(&writer, invocation, *executablePath, dependencyInfoToolPath, temporaryDirectory, TargetPhaseNinjaBegin(target, invocation.priority()))) {
-                return false;
-            }
-        }
     }
 
     /*
@@ -880,7 +948,10 @@ buildInvocation(
     std::string const &executablePath,
     std::string const &dependencyInfoToolPath,
     std::string const &temporaryDirectory,
-    std::string const &after)
+    std::string const &after,
+    std::unordered_set<std::string> *claimedOutputs,
+    size_t *duplicateInvocations,
+    std::vector<std::string> *writtenOutputs)
 {
     /*
      * Build the invocation arguments. Must escape for shell arguments as Ninja passes
@@ -968,11 +1039,23 @@ buildInvocation(
     }
 
     /*
-     * Build up outputs as literal Ninja values.
+     * Build up outputs as literal Ninja values. Ninja rejects two rules for
+     * one output, so if another invocation already claimed a path, drop it
+     * here; an invocation left without outputs still has to run, so give it a
+     * unique phony output instead.
      */
     std::vector<ninja::Value> outputs;
     for (std::string const &output : NinjaInvocationOutputs(invocation)) {
-        outputs.push_back(ninja::Value::String(output));
+        if (claimedOutputs->insert(NinjaCanonicalOutput(output)).second) {
+            outputs.push_back(ninja::Value::String(output));
+            writtenOutputs->push_back(output);
+        }
+    }
+    if (outputs.empty()) {
+        std::string phony = temporaryDirectory + "/.ninja-phony-invocation-" + std::to_string(*duplicateInvocations);
+        *duplicateInvocations += 1;
+        outputs.push_back(ninja::Value::String(phony));
+        writtenOutputs->push_back(phony);
     }
 
     /*

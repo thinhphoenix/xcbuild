@@ -363,6 +363,10 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
          */
         std::vector<std::string> outputs;
         for (Tool::Invocation const &invocation : phaseContext->toolContext().invocations()) {
+            /* Invocations without an executable never run or produce files. */
+            if (!invocation.executable()) {
+                continue;
+            }
             for (std::string const &output : invocation.outputs()) {
                 if (output.compare(0, wrapperPath.size(), wrapperPath) == 0) {
                     outputs.push_back(output);

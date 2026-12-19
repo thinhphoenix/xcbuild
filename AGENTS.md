@@ -8,8 +8,9 @@ system (C++11, 2019 snapshot) that reimplements `xcodebuild` — it parses
 build phases with its Simple/Ninja executors.
 
 **This project's goal:** extend it so it can build iOS projects on
-Linux/WSL, aiming for Xcode-compatible parity (clean-room reimplementation —
-never copy reference toolchain code or binaries; its GitHub repo contains only docs).
+Linux/WSL, aiming for Xcode-compatible behaviour on Linux (a clean-room
+reimplementation of documented behaviour; never use another tool's code
+or binaries).
 
 Work plan and progress live in `TODO.md` + `todos/PHASE-*.md`. Read the
 relevant phase file before starting work on it.
@@ -18,17 +19,17 @@ relevant phase file before starting work on it.
 
 - **Scope = core build only**: drop-in `xcodebuild`/`xcrun`/`codesign`,
   build ObjC + Swift + Capacitor + React Native + Flutter projects to
-  `.app`, then signed `.ipa`. Out of scope: VS Code extension, `App Store tooling`,
-  MCP servers, on-device debugging, simulator run/test.
+  `.app`, then signed `.ipa`. Out of scope: VS Code extension, App Store
+  Connect tooling, MCP servers, on-device debugging, simulator run/test.
 - **Order by difficulty**: spikes first (go/no-go), then Foundation,
   ObjC/C MVP, Swift, Capacitor, React Native, Flutter, Codesign+IPA,
   Hardening. Unsigned builds first; signing/IPA is a later phase.
 - **SDK source**: the user self-downloads a pinned Xcode `.xip` with their
   Apple ID; extraction happens on Linux (never handle Apple credentials,
   never use pre-extracted SDK zips from untrusted sources by default).
-- **"Certain like reference toolchain"** means the acceptance matrix in
+- **"Certain like Xcode"** means the acceptance matrix in
   `todos/PHASE-9-HARDENING-DOCS.md` passes for pinned sample projects —
-  not 100% feature identity with reference toolchain.
+  not 100% feature identity with Xcode.
 - Timeline is months-scale; feasibility spikes (Phase 1) run first so
   blockers surface early.
 

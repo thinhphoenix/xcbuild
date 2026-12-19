@@ -1582,10 +1582,17 @@ fn synthesize_modulemap(
         return None;
     }
     use std::hash::{Hash, Hasher};
+    /*
+     * The synthesized map depends on more than the original module map
+     * (promoted headers, libc++ excludes), so name the cached file by
+     * its complete contents: concurrent compiles with different
+     * addition sets must not overwrite each other's module map.
+     */
+    let synth_content = out_lines.join("\n") + "\n";
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    orig_str.hash(&mut hasher);
+    synth_content.hash(&mut hasher);
     let synth_path = shadow_dir.join(format!("synth-map-{:016x}.modulemap", hasher.finish()));
-    std::fs::write(&synth_path, out_lines.join("\n") + "\n").ok()?;
+    write_if_changed(&synth_path, synth_content.as_bytes()).ok()?;
     Some(synth_path)
 }
 
@@ -1748,7 +1755,7 @@ fn sdk_module_map_index(sysroot: &str) -> std::collections::HashMap<String, Stri
         for (name, path) in &index {
             serialized.push_str(&format!("{name}\t{path}\n"));
         }
-        let _ = std::fs::write(&cache, serialized);
+        let _ = write_if_changed(&cache, serialized.as_bytes());
     }
 
     index
@@ -1843,12 +1850,12 @@ fn exec_with_swift_header_retry(program: &str, argv: &[String]) -> ! {
                     replacement.display()
                 ));
             }
-            let overlay = dir.join(format!("overlay-{}.yaml", std::process::id()));
             let yaml = format!(
                 "{{\n  'version': 0,\n  'case-sensitive': 'false',\n  'roots': [\n{}\n  ]\n}}\n",
                 roots.join(",\n")
             );
-            if std::fs::write(&overlay, yaml).is_ok() {
+            let overlay = dir.join(format!("overlay-{}.yaml", sha1_hex(yaml.as_bytes())));
+            if write_if_changed(&overlay, yaml.as_bytes()).is_ok() {
                 args.push("-ivfsoverlay".to_string());
                 args.push(overlay.display().to_string());
             }
@@ -1909,6 +1916,22 @@ fn exec_with_swift_header_retry(program: &str, argv: &[String]) -> ! {
     }
 
     exit(last_status.and_then(|status| status.code()).unwrap_or(1));
+}
+
+/// `ccache`, if installed, to reuse unchanged compile results across builds.
+/// Disable with XCBUILD_CCACHE=0.
+fn ccache_program() -> Option<String> {
+    if let Ok(value) = env::var("XCBUILD_CCACHE") {
+        if matches!(value.as_str(), "0" | "NO" | "no" | "FALSE" | "false") {
+            return None;
+        }
+    }
+    for candidate in ["/usr/sbin/ccache", "/usr/bin/ccache", "/usr/local/bin/ccache"] {
+        if Path::new(candidate).exists() {
+            return Some(candidate.to_string());
+        }
+    }
+    None
 }
 
 fn clang_mode(name: &str, argv: &[String]) -> ! {
@@ -2200,6 +2223,24 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
         }
     }
     let program = clang_program(name.contains("++"));
+    if let Some(ccache) = ccache_program() {
+        /*
+         * Clang modules are cacheable with ccache when depend mode and
+         * the `modules` sloppiness are enabled; the synth modulemaps in
+         * the shim cache are content-hash named, so a changed module map
+         * changes the command line.
+         */
+        if env::var_os("CCACHE_DEPEND").is_none() {
+            env::set_var("CCACHE_DEPEND", "1");
+        }
+        if env::var_os("CCACHE_SLOPPINESS").is_none() {
+            env::set_var("CCACHE_SLOPPINESS", "modules");
+        }
+        let mut wrapped = Vec::with_capacity(out.len() + 1);
+        wrapped.push(program);
+        wrapped.extend(out);
+        exec_with_swift_header_retry(&ccache, &wrapped);
+    }
     exec_with_swift_header_retry(&program, &out);
 }
 
@@ -3290,15 +3331,19 @@ fn exec_swiftc_with_cxx_retry(argv: Vec<String>) -> ! {
             swift_headers
         };
         // Build a formal-retry argv that remaps the given dependency
-        // headers to an empty file via VFS overlay.
+        // headers to a sanitized copy via VFS overlay: keep the ObjC
+        // declarations (@protocol/@interface) but drop the C++ interop
+        // thunk section that fails to parse in this context. Emptying the
+        // whole header loses ObjC types declared there (e.g.
+        // EXUpdatesExternalInterfaceDelegate), breaking downstream
+        // Objective-C module imports.
         let formal_with_overlay = |headers: &[PathBuf]| -> Vec<String> {
             let mut a = retry_argv.clone();
             if !headers.is_empty() {
-                let shadow_dir =
-                    shim_cache_dir().join("shadow-headers");
+                let shadow_dir = shim_cache_dir().join("shadow-headers");
                 let empty_file = shadow_dir.join("empty-swift.h");
                 if std::fs::create_dir_all(&shadow_dir).is_ok()
-                    && std::fs::write(&empty_file, "#pragma once\n").is_ok()
+                    && write_if_changed(&empty_file, b"#pragma once\n").is_ok()
                 {
                     let esc = |s: &str| s.replace('\'', "''");
                     let mut yaml = String::from(
@@ -3308,11 +3353,32 @@ fn exec_swiftc_with_cxx_retry(argv: Vec<String>) -> ! {
                         if let (Some(dir), Some(base)) =
                             (header.parent(), header.file_name())
                         {
+                            let external = if let Ok(contents) =
+                                std::fs::read_to_string(header)
+                            {
+                                let sanitized = sanitize_swift_header(&contents);
+                                let digest: String = sha1_bytes(contents.as_bytes())
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect();
+                                let copy_path = shadow_dir.join(format!(
+                                    "sanitized-{}-{}",
+                                    digest,
+                                    base.to_string_lossy()
+                                ));
+                                if write_if_changed(&copy_path, sanitized.as_bytes()).is_ok() {
+                                    copy_path
+                                } else {
+                                    empty_file.clone()
+                                }
+                            } else {
+                                empty_file.clone()
+                            };
                             yaml.push_str(&format!(
                                 "    {{'type': 'directory', 'name': '{}', 'contents': [{{'type': 'file', 'name': '{}', 'external-contents': '{}'}}]}},\n",
                                 esc(&dir.display().to_string()),
                                 esc(&base.to_string_lossy()),
-                                esc(&empty_file.display().to_string())
+                                esc(&external.display().to_string())
                             ));
                         }
                     }
@@ -3322,7 +3388,7 @@ fn exec_swiftc_with_cxx_retry(argv: Vec<String>) -> ! {
                         std::process::id(),
                         headers.len()
                     ));
-                    if std::fs::write(&overlay_path, yaml).is_ok() {
+                    if write_if_changed(&overlay_path, yaml.as_bytes()).is_ok() {
                         a.push("-Xcc".to_string());
                         a.push("-ivfsoverlay".to_string());
                         a.push("-Xcc".to_string());
@@ -3819,7 +3885,7 @@ fn swift_forward_class_shadow(out: &mut Vec<String>) {
     overlay.push_str(&entries.join(",\n"));
     overlay.push_str("\n  ]\n}\n");
     let overlay_path = root.join("overlay.yaml");
-    if std::fs::write(&overlay_path, overlay).is_err() {
+    if write_if_changed(&overlay_path, overlay.as_bytes()).is_err() {
         return;
     }
     out.push("-Xcc".to_string());
@@ -4166,7 +4232,7 @@ fn swift_mode(argv: &[String]) -> ! {
                         shim_cache_dir().join("shadow-headers");
                     let shadow_file = shadow_dir.join("ExpoFabricViewObjC.h");
                     if std::fs::create_dir_all(&shadow_dir).is_ok()
-                        && std::fs::write(&shadow_file, kept.join("\n") + "\n").is_ok()
+                        && write_if_changed(&shadow_file, (kept.join("\n") + "\n").as_bytes()).is_ok()
                     {
                         let mut remaps: Vec<PathBuf> = Vec::new();
                         for found in &found_paths {
@@ -4197,8 +4263,8 @@ fn swift_mode(argv: &[String]) -> ! {
                         }
                         yaml.push_str("  ]\n}\n");
                         let overlay_path = shadow_dir
-                            .join(format!("overlay-{}.yaml", std::process::id()));
-                        if std::fs::write(&overlay_path, yaml).is_ok() {
+                            .join(format!("overlay-{}.yaml", sha1_hex(yaml.as_bytes())));
+                        if write_if_changed(&overlay_path, yaml.as_bytes()).is_ok() {
                             out.push("-Xcc".to_string());
                             out.push("-ivfsoverlay".to_string());
                             out.push("-Xcc".to_string());
@@ -4393,8 +4459,7 @@ fn swift_mode(argv: &[String]) -> ! {
     }
 
     // Whole-module fallback for the open-source Swift per-file link bug
-    // (undefined ...vpfi symbols); opt-in via environment, like reference toolchain's
-    // SWIFT_WHOLE_MODULE=all.
+    // (undefined ...vpfi symbols); opt-in via XCBUILD_SWIFT_WHOLE_MODULE=all.
     if env::var("XCBUILD_SWIFT_WHOLE_MODULE").map(|v| v == "all").unwrap_or(false) {
         out.push("-whole-module-optimization".to_string());
     }
@@ -4652,8 +4717,8 @@ fn swift_mode(argv: &[String]) -> ! {
                 }
                 yaml.push_str("  ]\n}\n");
                 let overlay_path =
-                    shadow_dir.join(format!("map-overlay-{}.yaml", std::process::id()));
-                if std::fs::write(&overlay_path, yaml).is_ok() {
+                    shadow_dir.join(format!("map-overlay-{}.yaml", sha1_hex(yaml.as_bytes())));
+                if write_if_changed(&overlay_path, yaml.as_bytes()).is_ok() {
                     out.push("-Xcc".to_string());
                     out.push("-ivfsoverlay".to_string());
                     out.push("-Xcc".to_string());
@@ -5374,6 +5439,33 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 fn sha1_bytes(data: &[u8]) -> Vec<u8> {
     use sha1::{Digest, Sha1};
     Sha1::digest(data).to_vec()
+}
+
+fn sha1_hex(data: &[u8]) -> String {
+    sha1_bytes(data).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Write `contents` to `path` only when the bytes differ. Build tools
+/// (notably Ninja depfiles) record generated module maps and shadowed
+/// headers as inputs; rewriting identical content would bump their mtime
+/// on every invocation and force everything that depends on them to
+/// rebuild on the next run.
+fn write_if_changed(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing == contents {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut temp = path.as_os_str().to_os_string();
+    temp.push(format!(".tmp-{}", std::process::id()));
+    let temp = std::path::PathBuf::from(temp);
+    std::fs::write(&temp, contents)?;
+    std::fs::rename(&temp, path)
 }
 
 /// `shasum` on macOS is a Perl script; project build scripts use it for

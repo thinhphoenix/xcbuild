@@ -1,8 +1,8 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 93% (41/44)
+Progress: █████████████░ 93% (43/46)
 
-Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, `App Store tooling`, MCP servers, on-device debugging, simulator run/test.
+Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, App Store Connect tooling, MCP servers, on-device debugging, simulator run/test.
 
 - [x] Add/verify common `xcodebuild` query surface and exit-code conventions (64 usage / 65 build failure / 66 not found): `-list -json`, `-showBuildSettings`, `-showsdks`, `-showdestinations`, `xcrun --show-sdk-path`, `codesign` verify
 - [x] Acceptance matrix script: builds every pinned sample (ObjC, Swift, Capacitor, React Native, Flutter) unsigned first, then signed `.ipa`; reports pass/fail per row
@@ -265,6 +265,13 @@ below is honest about what is verified vs still open; the overall
   `-D__ptrcheck_unavailable=` and `-D__ptrcheck_unavailable_r(REPLACEMENT)=`
   (empty expansions, exactly as the SDK does for compilers without ptrcheck)
   to clang and to the Swift importer; `cargo test` 30/30.
+- [x] Real Expo/RN app (`ppsm`) launches on a physical iPhone (iOS 27,
+  via LiveContainer) on 18/12. The last startup crash was the Swift 6
+  dynamic actor-isolation check aborting in `ExpoModulesCore`'s
+  `ModuleDefinition.build`; the shim now passes
+  `-disable-dynamic-actor-isolation` (and `-disable-actor-data-race-checks`)
+  for `-language-mode 6` compiles, which removes the emitted
+  `_checkExpectedExecutor` calls.
 - [x] Invocation graph cycle in the app target: `SortInvocations` failed with `cycle detected building
   invocation graph` for `PhongPhu`. The wrapper `touch` invocation depends on
   every output inside the bundle — including the Copy Pods Resources and Embed
@@ -355,6 +362,17 @@ below is honest about what is verified vs still open; the overall
 - [x] Investigate Expo `@ExpoModule` scan-incomplete warning: root cause was
   autolinking's macOS-only scan guard, not the project location (see the
   linux-scan patch above).
+- [x] Full `ppsm` build passes unattended through the default Ninja
+  executor: `BuildAction` applies the compatibility patches automatically,
+  duplicate-output rules and phase cycles are handled in `NinjaExecutor`
+  and `PhaseInvocations`, CocoaPods compatibility-header scripts depend on
+  `DerivedSources/<Module>-Swift.h`, and the shim's C++-interop retry keeps
+  ObjC protocols (sanitized headers instead of empty ones) while
+  `XCBUILD_NINJA_JOBS` bounds parallelism. Built `PhongPhu.app` (72.9 MB
+  executable, 16.3 MB `main.jsbundle`); `ctest` 55/55 and shim `cargo test`
+  31/31. The shim wraps clang with ccache (`CCACHE_DEPEND=1`,
+  sloppiness `modules`, content-hashed VFS overlays), verified with a
+  miss-then-direct-hit compile test.
 - [ ] Ship macro plugins reproducibly: build/install
   `ExpoModulesMacros` + the `SwiftUIMacros` stub from the installer or
   release tarball (currently manual local builds under

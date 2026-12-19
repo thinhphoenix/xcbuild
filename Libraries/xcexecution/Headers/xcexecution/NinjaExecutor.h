@@ -45,7 +45,6 @@ private:
         pbxbuild::DirectedGraph<pbxproj::PBX::Target::shared_ptr> const &targetGraph,
         std::string const &dependencyInfoToolPath,
         std::string const &ninjaPath,
-        std::string const &configurationHashPath,
         std::string const &intermediatesDirectory);
     bool buildOutputDirectories(
         ninja::Writer *writer,
@@ -73,7 +72,21 @@ private:
         std::string const &executablePath,
         std::string const &dependencyInfoToolPath,
         std::string const &temporaryDirectory,
-        std::string const &after);
+        std::string const &after,
+        std::unordered_set<std::string> *claimedOutputs,
+        size_t *duplicateInvocations,
+        std::vector<std::string> *writtenOutputs);
+
+private:
+    /*
+     * Outputs already claimed by an earlier target. Ninja has one flat
+     * namespace for all subninja files, while Xcode builds targets
+     * separately and tolerates two targets writing the same product path
+     * (e.g. two privacy-manifest targets of one pod).
+     */
+    std::unordered_set<std::string> _claimedOutputs;
+    std::unordered_set<std::string> _pendingPhonyInputs;
+    size_t _duplicateInvocations = 0;
 
 public:
     static std::unique_ptr<NinjaExecutor>

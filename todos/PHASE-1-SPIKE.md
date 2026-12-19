@@ -27,7 +27,7 @@ Goal: de-risk the whole plan first. Each spike is throwaway Python/shell if need
   `ToolchainInfo.plist` (Identifier `com.apple.dt.toolchain.XcodeDefault`).
   Found 10 platforms; SDKs include `iPhoneOS27.3.sdk`/`iPhoneOS.sdk`,
   `MacOSX27.3.sdk`/`MacOSX.sdk`, simulator SDKs.
-- Scratch area (not in repo): `~/spike/xip/` in WSL. The reference toolchain-provided
+- Scratch area (not in repo): `~/spike/xip/` in WSL. Pre-extracted SDK
   zips in `~/Downloads` are NOT used (independence decision).
 - Apple odc cpio hardlink semantics (found the hard way): every entry has a
   full-size data block in the stream, but only the FIRST occurrence of an

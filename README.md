@@ -206,5 +206,5 @@ SDK extractor, toolchain shim, `codesign` — are Rust in `tools/`.
 Based on Facebook's [xcbuild](https://github.com/facebook/xcbuild) — an
 Xcode-compatible build tool documenting and reimplementing the Xcode build
 process, licensed under BSD (see [`LICENSE`](LICENSE)). This fork's goal is
-Xcode-compatible-style iOS building on Linux; it is a clean-room effort and does
-not use reference toolchain code or binaries.
+Xcode-style iOS building on Linux; it is a clean-room effort and does not
+use another tool's code or binaries.

@@ -145,6 +145,35 @@ resolve(
     expandFileLists(buildPhase->inputFileListPaths(), &inputFiles);
     expandFileLists(buildPhase->outputFileListPaths(), &outputFiles);
 
+    /*
+     * CocoaPods' "Copy generated compatibility header" script copies the
+     * Swift compiler's generated header from DERIVED_SOURCES_DIR into the
+     * product's "Swift Compatibility Header" directory. The generated
+     * script declares no input paths, so add the generated header as a
+     * real input: this orders the script after the Sources phase's copy
+     * and reruns it whenever that header is regenerated (or deleted).
+     */
+    std::vector<std::string> swiftHeaderInputs;
+    for (std::string const &outputFile : outputFiles) {
+        if (outputFile.find("/Swift Compatibility Header/") == std::string::npos || FSUtil::GetFileExtension(outputFile) != "h") {
+            continue;
+        }
+        std::string headerName = FSUtil::GetBaseName(outputFile);
+        bool generatedBySwift = false;
+        for (Tool::SwiftModuleInfo const &moduleInfo : toolContext->swiftModuleInfo()) {
+            if (FSUtil::GetBaseName(moduleInfo.headerPath()) == headerName) {
+                generatedBySwift = true;
+                break;
+            }
+        }
+        if (generatedBySwift) {
+            std::string sourcePath = environment.resolve("DERIVED_SOURCES_DIR") + "/" + headerName;
+            if (std::find(swiftHeaderInputs.begin(), swiftHeaderInputs.end(), sourcePath) == swiftHeaderInputs.end()) {
+                swiftHeaderInputs.push_back(sourcePath);
+            }
+        }
+    }
+
     std::string scriptFilePath = phaseEnvironment.expand(scriptPath);
     std::string contents = (!buildPhase->shellPath().empty() ? "#!" + buildPhase->shellPath() + "\n" : "") + buildPhase->shellScript();
     auto scriptFile = Tool::AuxiliaryFile::Data(scriptFilePath, std::vector<uint8_t>(contents.begin(), contents.end()), true);
@@ -166,6 +195,7 @@ resolve(
     invocation.arguments() = { "-c", Escape::Shell(scriptFilePath) };
     invocation.environment() = environmentVariables;
     invocation.workingDirectory() = toolContext->workingDirectory();
+    invocation.inputs() = swiftHeaderInputs;
     invocation.phonyInputs() = inputFiles; /* User-specified, may not exist. */
     if (buildPhase->alwaysOutOfDate()) {
         // Force the script to run on every build: a phony input with

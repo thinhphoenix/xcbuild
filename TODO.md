@@ -1,6 +1,6 @@
-# TODO: xcbuild on Linux (Xcode-compatible)
+# TODO: xcbuild on Linux
 
-Progress: ██████████████ 96% (81/84 tasks)
+Progress: ██████████████ 96% (83/86 tasks)
 
 | Phase | Progress | File |
 |-------|----------|------|
@@ -12,4 +12,6 @@ Progress: ██████████████ 96% (81/84 tasks)
 | Phase 6: React Native | ██████████████ 100% (4/4) | [todos/PHASE-6-REACT-NATIVE.md](todos/PHASE-6-REACT-NATIVE.md) |
 | Phase 7: Flutter | ██████████████ 100% (4/4) | [todos/PHASE-7-FLUTTER.md](todos/PHASE-7-FLUTTER.md) |
 | Phase 8: Codesign + IPA | ██████████████ 100% (4/4) | [todos/PHASE-8-CODESIGN-IPA.md](todos/PHASE-8-CODESIGN-IPA.md) |
-| Phase 9: Hardening + Docs | █████████████░ 93% (41/44) | [todos/PHASE-9-HARDENING-DOCS.md](todos/PHASE-9-HARDENING-DOCS.md) |
+| Phase 9: Hardening + Docs | █████████████░ 93% (43/46) | [todos/PHASE-9-HARDENING-DOCS.md](todos/PHASE-9-HARDENING-DOCS.md) |
+
+Deferred ideas live in [todos/BACKLOG.md](todos/BACKLOG.md) (not counted in the progress above).

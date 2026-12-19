@@ -7,8 +7,9 @@ description: Use when adding or verifying Capacitor, React Native, or Flutter sa
 
 Each framework ultimately produces an Xcode project/workspace and calls
 `xcodebuild`/`xcrun` from its own scripts. Integration = provide
-drop-in shims with those names first on `PATH` (the same trick reference toolchain
-uses), then verify with a pinned sample. Relevant TODO phases:
+drop-in shims with those names first on `PATH` (the same trick other
+cross-platform toolchains use), then verify with a pinned sample. Relevant
+TODO phases:
 `todos/PHASE-5-CAPACITOR.md`, `todos/PHASE-6-REACT-NATIVE.md`,
 `todos/PHASE-7-FLUTTER.md`.
 

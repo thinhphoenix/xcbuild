@@ -27,11 +27,15 @@
 #include <plist/Format/Any.h>
 #include <plist/Format/XML.h>
 #include <process/Context.h>
+#include <process/Launcher.h>
+#include <process/MemoryContext.h>
 #include <process/User.h>
 
 #include <ctime>
 
 #if !_WIN32
+#include <limits.h>
+#include <stdlib.h>
 #include <unistd.h>
 #endif
 
@@ -78,12 +82,12 @@ CreateExecutor(
     bool dryRun,
     bool generate)
 {
-    if (!executor || *executor == "simple") {
+    if (!executor || *executor == "ninja") {
+        auto executor = xcexecution::NinjaExecutor::Create(formatter, dryRun, generate);
+        return libutil::static_unique_pointer_cast<xcexecution::Executor>(std::move(executor));
+    } else if (*executor == "simple") {
         auto registry = builtin::Registry::Default();
         auto executor = xcexecution::SimpleExecutor::Create(formatter, dryRun, registry);
-        return libutil::static_unique_pointer_cast<xcexecution::Executor>(std::move(executor));
-    } else if (*executor == "ninja") {
-        auto executor = xcexecution::NinjaExecutor::Create(formatter, dryRun, generate);
         return libutil::static_unique_pointer_cast<xcexecution::Executor>(std::move(executor));
     }
 
@@ -327,6 +331,96 @@ PerformArchive(process::User const *user, Filesystem *filesystem, Options const 
     return true;
 }
 
+/*
+ * Apply the compatibility patches that ship with this installation to the
+ * project checkout before the build graph is created: a few third-party pods
+ * need small source fixups to compile with the Linux toolchain, and nobody
+ * should have to run them by hand. The script is idempotent. Disable with
+ * XCBUILD_AUTO_PATCH=0, or point XCBUILD_APPLY_PATCHES at another script.
+ */
+static void
+ApplyCompatibilityPatches(process::Context const *processContext, process::Launcher *processLauncher, Filesystem *filesystem)
+{
+#if !_WIN32
+    if (char const *flag = getenv("XCBUILD_AUTO_PATCH")) {
+        std::string value = flag;
+        if (value == "0" || value == "NO" || value == "no" || value == "FALSE" || value == "false") {
+            return;
+        }
+    }
+
+    std::string const &workingDirectory = processContext->currentDirectory();
+
+    /*
+     * The patches apply to the project checkout, but builds usually run from
+     * its ios/ directory: walk up (bounded) to the directory holding
+     * node_modules.
+     */
+    std::string projectRoot = workingDirectory;
+    {
+        std::string directory = workingDirectory;
+        for (int depth = 0; depth < 4; depth++) {
+            if (filesystem->exists(directory + "/node_modules")) {
+                projectRoot = directory;
+                break;
+            }
+            std::string parent = libutil::FSUtil::GetDirectoryName(directory);
+            if (parent.empty() || parent == directory) {
+                break;
+            }
+            directory = parent;
+        }
+    }
+
+    std::string script;
+
+    if (char const *overridePath = getenv("XCBUILD_APPLY_PATCHES")) {
+        std::string candidate = libutil::FSUtil::ResolveRelativePath(overridePath, workingDirectory);
+        if (filesystem->exists(candidate)) {
+            script = candidate;
+        }
+    }
+
+    if (script.empty()) {
+        std::string executable = libutil::FSUtil::ResolveRelativePath(processContext->executablePath(), workingDirectory);
+        char resolved[PATH_MAX];
+        if (realpath(executable.c_str(), resolved) != nullptr) {
+            executable = resolved;
+        }
+        std::string executableDirectory = libutil::FSUtil::GetDirectoryName(executable);
+        std::string prefix = libutil::FSUtil::GetDirectoryName(executableDirectory);
+
+        /* Installed layout (<prefix>/libexec/xcbuild) and repo layout
+         * (<repo>/build/xcbuild). */
+        std::vector<std::string> candidates = {
+            prefix + "/share/xcbuild/scripts/apply-patches.sh",
+            prefix + "/scripts/apply-patches.sh",
+            executableDirectory + "/../scripts/apply-patches.sh",
+        };
+        for (std::string const &candidate : candidates) {
+            if (filesystem->exists(candidate)) {
+                script = candidate;
+                break;
+            }
+        }
+    }
+
+    if (script.empty()) {
+        return;
+    }
+
+    process::MemoryContext context(
+        "/bin/bash",
+        workingDirectory,
+        { script, projectRoot },
+        processContext->environmentVariables());
+    ext::optional<int> exitCode = processLauncher->launch(filesystem, &context);
+    if (!exitCode || *exitCode != 0) {
+        fprintf(stderr, "warning: compatibility patches did not apply cleanly (set XCBUILD_AUTO_PATCH=0 to skip)\n");
+    }
+#endif
+}
+
 int BuildAction::
 Run(process::User const *user, process::Context const *processContext, process::Launcher *processLauncher, Filesystem *filesystem, Options const &options)
 {
@@ -350,6 +444,12 @@ Run(process::User const *user, process::Context const *processContext, process::
         int result = SPMBuildAction::Run(user, processContext, processLauncher, filesystem, options);
         return result == 0 ? 0 : 1;
     }
+
+    /*
+     * Keep third-party pods buildable with this toolchain without manual
+     * steps (see ApplyCompatibilityPatches).
+     */
+    ApplyCompatibilityPatches(processContext, processLauncher, filesystem);
 
     /*
      * Handle the `clean` action before building: remove the project's

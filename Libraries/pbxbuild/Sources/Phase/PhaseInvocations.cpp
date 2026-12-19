@@ -124,6 +124,13 @@ Create(Phase::Environment const &phaseEnvironment, pbxproj::PBX::Target::shared_
                 if (!shellScript.resolve(phaseEnvironment, &phaseContext)) {
                     fprintf(stderr, "error: unable to resolve shell script\n");
                 }
+
+                /*
+                 * Script phases run in build-phase order just like native
+                 * phases; target-level invocations (Info.plist processing,
+                 * wrapper touch) must be ordered after their outputs too.
+                 */
+                updateTargetLevelPhaseInsertionPoint = true;
                 break;
             }
             case pbxproj::PBX::BuildPhase::Type::CopyFiles: {

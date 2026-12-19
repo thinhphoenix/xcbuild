@@ -106,6 +106,16 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
                 }
             }
 
+            /*
+             * A source-less wrapper bundle (for example a privacy manifest
+             * bundle target) has no binary to link. The compiler never ran,
+             * so the linker driver is unset; creating a link invocation would
+             * emit a bogus executable output that nothing produces.
+             */
+            if (binaryType == "mh_bundle" && sourceOutputs.empty() && files.empty()) {
+                continue;
+            }
+
             if (createUniversalBinary) {
                 std::string architectureIntermediatesDirectory = variantIntermediatesDirectory + "/" + arch;
                 std::string architectureIntermediatesOutput = architectureIntermediatesDirectory + "/" + variantIntermediatesName;

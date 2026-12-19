@@ -4,27 +4,27 @@
  * work well for content-centric websites.
  */
 
-/* Indigo palette, matching the dark xcbuild icon. */
+/* Electric blue + cyan, sampled from the xcbuild icon. */
 :root {
-  --ifm-color-primary: #4f46e5;
-  --ifm-color-primary-dark: #4338ca;
-  --ifm-color-primary-darker: #3730a3;
-  --ifm-color-primary-darkest: #312e81;
-  --ifm-color-primary-light: #6366f1;
-  --ifm-color-primary-lighter: #818cf8;
-  --ifm-color-primary-lightest: #a5b4fc;
+  --ifm-color-primary: #067cf8;
+  --ifm-color-primary-dark: #056fe0;
+  --ifm-color-primary-darker: #0568d3;
+  --ifm-color-primary-darkest: #045cb8;
+  --ifm-color-primary-light: #1a89f9;
+  --ifm-color-primary-lighter: #3096fa;
+  --ifm-color-primary-lightest: #5cabfb;
   --ifm-code-font-size: 95%;
   --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
 }
 
 /* For readability concerns, you should choose a lighter palette in dark mode. */
 [data-theme='dark'] {
-  --ifm-color-primary: #818cf8;
-  --ifm-color-primary-dark: #6366f1;
-  --ifm-color-primary-darker: #4f46e5;
-  --ifm-color-primary-darkest: #4338ca;
-  --ifm-color-primary-light: #a5b4fc;
-  --ifm-color-primary-lighter: #c7d2fe;
-  --ifm-color-primary-lightest: #e0e7ff;
+  --ifm-color-primary: #08c7fd;
+  --ifm-color-primary-dark: #07b3e4;
+  --ifm-color-primary-darker: #06a7d7;
+  --ifm-color-primary-darkest: #058eb6;
+  --ifm-color-primary-light: #21cdfd;
+  --ifm-color-primary-lighter: #3dd4fe;
+  --ifm-color-primary-lightest: #6adffe;
   --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
 }

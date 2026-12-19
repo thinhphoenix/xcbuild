@@ -24,15 +24,19 @@ SDKs cannot be redistributed.
 Windows (PowerShell, via [Scoop](https://scoop.sh)):
 
 ```powershell
-scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
+irm https://xcbuild.chila.io.vn/install.ps1 | iex
 ```
+
+(or `scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`
+if the docs site is unreachable)
 
 The scoop package is a launcher: `xcbuild` on Windows forwards into
 WSL (Arch) to the Linux install from the curl step above. Forwarded
 env vars: `DEVELOPER_DIR`, `XCBUILD_CODESIGN_*`,
 `XCBUILD_PROVISIONING_PROFILE`, `XCBUILD_*_PLACEHOLDER`; distro
-override via `XCBUILD_WSL_DISTRO`. The manifest tracks `master.zip`
-(no pinned hash), so reinstall/update picks up the latest commit.
+override via `XCBUILD_WSL_DISTRO`. The manifest pins the latest release
+tag with `checkver`/`autoupdate`, so `scoop update xcbuild` picks up new
+versions.
 
 The manual path below remains the reference for what the installer
 does.

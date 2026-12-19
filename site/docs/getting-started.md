@@ -24,9 +24,11 @@ for another distro). Run it in PowerShell **after** the Linux side above:
 
 ```powershell
 irm https://xcbuild.chila.io.vn/install.ps1 | iex
-# or install the manifest directly:
-scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
+
+(If the docs site is unreachable, run
+`scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`
+instead.)
 
 The launcher is a one-time install; updating the Linux side is done with the
 `curl` command above.

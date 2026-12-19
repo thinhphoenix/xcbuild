@@ -99,11 +99,11 @@ steps 1–4 above (the `curl | bash` one-liner, SDK extract, devdir assembly).
 **2. Install the Windows launcher** (PowerShell):
 
 ```powershell
-# short form (served from the docs site):
 irm https://xcbuild.chila.io.vn/install.ps1 | iex
-# or the manifest directly:
-scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
+
+If the docs site is unreachable, install the manifest directly:
+`scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`.
 
 **3. Point it at your shim devdir** — set it once in your PowerShell
 profile so every new terminal inherits it (the launcher forwards it into

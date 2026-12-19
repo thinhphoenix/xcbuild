@@ -12,10 +12,11 @@ the whole flow runs on Linux: Mach-O SDK binaries never execute here — Linux
 clang/lld/Swift consume the extracted Apple SDK headers, `.tbd` stubs, and
 specs through a shim `DEVELOPER_DIR`.
 
-**Status: all planned phases complete (44/44 tasks).** The acceptance matrix
+**Status: the core build, codesigning and IPA export are complete; the
+remaining work is hardening and docs.** The acceptance matrix
 (`scripts/acceptance.sh --clean`) builds every pinned sample — HelloObjC,
 HelloSwift, Capacitor, React Native, Flutter — unsigned, archives, exports a
-signed `.ipa`, and verifies signatures. Details: [`TODO.md`](TODO.md).
+signed `.ipa`, and verifies signatures. Current progress: [`TODO.md`](TODO.md).
 
 ## Installation
 

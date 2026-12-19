@@ -30,17 +30,27 @@ Tool::OptionsResult::
 {
 }
 
+static std::string
+UnquoteConditionTerm(std::string const &term)
+{
+    /* Spec conditions often compare against quoted literals: `== 'mh_dylib'`. */
+    if (term.size() >= 2 && ((term.front() == '\'' && term.back() == '\'') || (term.front() == '"' && term.back() == '"'))) {
+        return term.substr(1, term.size() - 2);
+    }
+    return term;
+}
+
 static bool
 EvaluateConditionTerm(std::string const &term)
 {
     std::string::size_type eq = term.find(" == ");
     if (eq != std::string::npos) {
-        return (term.substr(0, eq) == term.substr(eq + 4));
+        return (UnquoteConditionTerm(term.substr(0, eq)) == UnquoteConditionTerm(term.substr(eq + 4)));
     }
 
     std::string::size_type noteq = term.find(" != ");
     if (noteq != std::string::npos) {
-        return (term.substr(0, noteq) != term.substr(noteq + 4));
+        return (UnquoteConditionTerm(term.substr(0, noteq)) != UnquoteConditionTerm(term.substr(noteq + 4)));
     }
 
     return (!term.empty() && term != "NO");

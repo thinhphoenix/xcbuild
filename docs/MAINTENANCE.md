@@ -53,6 +53,11 @@
   is the Ninja executor's mechanism). Editing a header that a tool reads
   but does not declare as an input can therefore leave a stale output;
   use `XCBUILD_INCREMENTAL=0` or a clean build when that matters.
+- The signature covers the invocation xcbuild creates, not what the
+  toolchain shim finally execs: after changing shim behaviour (extra
+  flags, rewritten arguments), existing objects are not invalidated.
+  Delete the affected target's objects (or build once with
+  `XCBUILD_INCREMENTAL=0`) so they are recompiled with the new shim.
 
 ## Third-party source patches
 

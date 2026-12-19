@@ -1,5 +1,6 @@
 ---
 title: Contributing
+description: "How to build and test xcbuild (CMake/Ninja C++ core, Rust shim) and the library overview for contributors."
 ---
 
 This is a fork of Facebook's xcbuild, maintained at

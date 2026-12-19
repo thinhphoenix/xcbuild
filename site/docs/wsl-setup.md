@@ -1,5 +1,6 @@
 ---
 title: WSL setup
+description: "Set up xcbuild from scratch on WSL2 (Arch Linux): system packages, Apple SDK extraction, Swift toolchain, shim DEVELOPER_DIR and the acceptance matrix."
 ---
 
 Reproduces the full Linux build environment (WSL2, Arch Linux) used by

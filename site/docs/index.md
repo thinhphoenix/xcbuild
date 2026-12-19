@@ -1,5 +1,6 @@
 ---
 title: Overview
+description: "Build iOS apps on Linux and WSL without a Mac with xcbuild: an Xcode-compatible build system for .xcodeproj/.xcworkspace projects (ObjC, Swift, Capacitor, React Native, Flutter)."
 ---
 
 An Xcode-compatible build system for **building iOS projects on Linux/WSL2** —

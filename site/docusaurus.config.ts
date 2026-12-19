@@ -14,7 +14,7 @@ const siteBaseUrl = process.env.DOCS_BASE_URL ?? '/xcbuild/';
 
 const config: Config = {
   title: 'xcbuild',
-  tagline: 'Build iOS projects on Linux and WSL',
+  tagline: 'Build iOS apps without a Mac on Windows, Linux and WSL',
   favicon: 'img/favicon.png',
 
   // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future

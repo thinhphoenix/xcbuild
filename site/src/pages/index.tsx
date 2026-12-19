@@ -17,7 +17,7 @@ function HomepageHeader() {
           {siteConfig.title}
         </Heading>
         <p className="hero__subtitle">
-          {vi ? 'Build dự án iOS trên Linux và WSL' : siteConfig.tagline}
+          {vi ? 'Build app iOS không cần Mac trên Windows, Linux và WSL' : siteConfig.tagline}
         </p>
         <div className={styles.buttons}>
           <Link className="button button--secondary button--lg" to="/docs/">
@@ -34,7 +34,7 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title={siteConfig.title}
-      description="An Xcode-compatible build system for iOS projects on Linux and WSL.">
+      description="Build iOS apps without a Mac on Windows, Linux or WSL: xcbuild is an Xcode-compatible xcodebuild replacement with a Linux toolchain shim.">
       <HomepageHeader />
     </Layout>
   );

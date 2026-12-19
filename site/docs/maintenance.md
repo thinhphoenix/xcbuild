@@ -1,5 +1,6 @@
 ---
 title: Limitations and maintenance
+description: "Known limitations of building iOS apps on Linux without a Mac, pinned Xcode/Swift versions, the Ninja executor and ccache, incremental builds, patches and upgrade steps."
 ---
 
 ## Known limitations

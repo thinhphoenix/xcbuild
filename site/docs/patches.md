@@ -1,5 +1,6 @@
 ---
 title: Third-party patches
+description: "Minimal compatibility patches for third-party pods that the Linux Swift toolchain cannot compile unmodified, applied automatically by xcbuild at build time."
 ---
 
 Small source patches for third-party pods that the Linux Swift toolchain and

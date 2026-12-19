@@ -15,10 +15,25 @@ or edit `site/docs/` directly for site-only pages.
 ```sh
 bun install
 bun start            # dev server at http://localhost:3000
-bun run build        # static build in build/
+bun run build        # static build in build/ (English) and build/vi/
 bun run serve        # serve the static build
 bun run typecheck
 ```
+
+## Languages
+
+English is the default locale and Vietnamese (`vi`) is the second one;
+the locale dropdown in the navbar switches between them. UI strings live
+in `i18n/vi/docusaurus-theme-classic/` and the translated pages in
+`i18n/vi/docusaurus-plugin-content-docs/current/` (a page without a
+translation falls back to English). Regenerate the theme translation
+skeletons after changing navbar/footer labels:
+
+```sh
+bun run write-translations -- --locale vi
+```
+
+The theme colours (indigo palette, dark mode) are in `src/css/custom.css`.
 
 ## Hosting
 

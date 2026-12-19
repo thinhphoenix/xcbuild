@@ -48,7 +48,11 @@ const config: Config = {
   // useful metadata like html lang.
   i18n: {
     defaultLocale: 'en',
-    locales: ['en'],
+    locales: ['en', 'vi'],
+    localeConfigs: {
+      en: {label: 'English', htmlLang: 'en'},
+      vi: {label: 'Tiếng Việt', htmlLang: 'vi'},
+    },
   },
 
   presets: [
@@ -88,6 +92,10 @@ const config: Config = {
         {
           href: 'https://github.com/thinhphoenix/xcbuild',
           label: 'GitHub',
+          position: 'right',
+        },
+        {
+          type: 'localeDropdown',
           position: 'right',
         },
       ],

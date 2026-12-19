@@ -9,6 +9,11 @@ DerivedData/
 *.xcarchive
 *.ipa
 
+# Documentation site build output
+/site/node_modules/
+/site/build/
+/site/.docusaurus/
+
 # Apple SDK extraction artifacts (never commit; Apple license)
 *.xip
 *.dmg

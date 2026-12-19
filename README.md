@@ -199,6 +199,7 @@ SDK extractor, toolchain shim, `codesign` — are Rust in `tools/`.
 | `tests/fixtures/` | Pinned samples: HelloObjC, HelloSwift, CapacitorHello, ReactNativeHello, FlutterHello |
 | `scripts/` | `acceptance.sh` (matrix), `install.sh`, `package-release.sh` |
 | `docs/` | `WSL-SETUP.md`, `MAINTENANCE.md` |
+| `site/` | Docusaurus documentation site (deployed to GitHub Pages and Cloudflare Pages) |
 | `todos/` | Per-phase plans and progress (Phases 1–9, all complete) |
 
 ## Credits

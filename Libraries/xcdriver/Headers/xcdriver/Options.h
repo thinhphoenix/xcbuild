@@ -92,6 +92,8 @@ private:
 private:
     ext::optional<bool>        _skipUnavailableActions;
     std::vector<std::string>   _actions;
+    bool                      _extract = false;
+    std::vector<std::string>  _extractArguments;
 
 private:
     ext::optional<bool>        _disableAutomaticPackageResolution;
@@ -235,6 +237,10 @@ public:
     { return _skipUnavailableActions.value_or(false); }
     std::vector<std::string> const &actions() const
     { return _actions; }
+    bool extract() const
+    { return _extract; }
+    std::vector<std::string> const &extractArguments() const
+    { return _extractArguments; }
 
 public:
     bool disableAutomaticPackageResolution() const

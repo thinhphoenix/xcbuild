@@ -40,7 +40,7 @@ yourself with your Apple ID (see [the pin](./maintenance.md#pinned-versions))
 and extract it:
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
+xcbuild extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 export DEVELOPER_DIR=~/.local/xcbuild-devdir
 ```
 

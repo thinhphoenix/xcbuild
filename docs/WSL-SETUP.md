@@ -77,7 +77,7 @@ Verify the SHA-256 of the `.xip` against the pin in
 One-step alternative (extract + assemble the shim developer dir):
 
 ```sh
-tools/sdk-extract/target/release/sdk-extract \
+./build/xcbuild extract \
   ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir ~/spike/devdir-shim
 ```
 

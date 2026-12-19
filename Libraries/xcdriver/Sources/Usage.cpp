@@ -57,6 +57,11 @@ Text(std::string const &name) {
         "[-sdk [<sdkfullpath>|<sdkname>] "
         "[<infoitem>] ]" << std::endl;
 
+    result << "       " << name << " extract <Xcode.xip> [output-dir] "
+        "[--devdir [dir]] [--platforms a,b,c] [--with-specs <dir>]" << std::endl;
+    result << "       " << name << " extract --assemble-only [sdk-dir] "
+        "[--devdir [dir]]" << std::endl;
+
     result << "       " << name << " -list "
         "[[-project <projectname>]|[-workspace <workspacename>]]" << std::endl;
 

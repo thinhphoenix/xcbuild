@@ -57,7 +57,7 @@ Set up xcbuild on this machine so I can build iOS apps without a Mac.
    Apple ID. Never ask for my Apple ID or download Xcode for me. Verify its
    SHA-256 against https://thinhphoenix.github.io/xcbuild/docs/maintenance/
 4. Extract the SDK and assemble the developer dir:
-   ~/.local/xcbuild/bin/sdk-extract <xip-path> --devdir
+   xcbuild extract <xip-path> --devdir
    (extracts to ~/.local/xcbuild-sdk, assembles ~/.local/xcbuild-devdir)
 5. Persist  export DEVELOPER_DIR=~/.local/xcbuild-devdir  in my shell rc file.
 6. Verify: xcbuild -version, xcbuild -showsdks,

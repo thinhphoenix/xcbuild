@@ -12,6 +12,7 @@ add_library(xcdriver
             Sources/Options.cpp
             Sources/BuildAction.cpp
             Sources/ExportArchiveAction.cpp
+            Sources/ExtractAction.cpp
             Sources/FindAction.cpp
             Sources/HelpAction.cpp
             Sources/LicenseAction.cpp

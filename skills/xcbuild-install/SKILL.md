@@ -39,7 +39,7 @@ https://thinhphoenix.github.io/xcbuild/docs/maintenance/ - verify with
 `sha256sum`):
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
+xcbuild extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 export DEVELOPER_DIR=~/.local/xcbuild-devdir   # persist in the shell rc file
 ```
 

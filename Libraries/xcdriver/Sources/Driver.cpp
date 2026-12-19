@@ -11,6 +11,7 @@
 #include <xcdriver/Options.h>
 #include <xcdriver/BuildAction.h>
 #include <xcdriver/ExportArchiveAction.h>
+#include <xcdriver/ExtractAction.h>
 #include <xcdriver/FindAction.h>
 #include <xcdriver/HelpAction.h>
 #include <xcdriver/LicenseAction.h>
@@ -99,6 +100,8 @@ Run(process::User const *user, process::Context const *processContext, process::
         case Action::Localizations:
             fprintf(stderr, "warning: localizations not implemented\n");
             return 0;
+        case Action::Extract:
+            return ExtractAction::Run(user, processContext, processLauncher, filesystem, options);
     }
 
     if (actionResult == 0) {

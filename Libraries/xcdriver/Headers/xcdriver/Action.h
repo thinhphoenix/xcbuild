@@ -47,6 +47,7 @@ public:
         Find,
         ExportArchive,
         Localizations,
+        Extract,
     };
 
 public:

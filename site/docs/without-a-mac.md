@@ -24,7 +24,7 @@ curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 
 # 2. provide an Apple SDK (download the pinned Xcode .xip yourself with
 #    your Apple ID, then extract it - see the WSL setup page)
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
+xcbuild extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
   ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir ~/.local/xcbuild/share/xcbuild \
   ~/.local/xcbuild/bin/shim/toolchain-shim

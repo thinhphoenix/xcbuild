@@ -112,7 +112,9 @@ VerifyBuildActions(std::vector<std::string> const &actions)
 Action::Type Action::
 Determine(Options const &options)
 {
-    if (options.version()) {
+    if (options.extract()) {
+        return Extract;
+    } else if (options.version()) {
         return Version;
     } else if (options.usage()) {
         return Usage;

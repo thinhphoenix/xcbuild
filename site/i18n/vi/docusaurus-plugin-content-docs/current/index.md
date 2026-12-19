@@ -55,7 +55,7 @@ báo nếu không).
 tra bằng `sha256sum`). Sau đó, trong WSL:
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip ~/.local/xcbuild-sdk
+xcbuild extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 ```
 
 (Hoặc chạy lại installer với `XCBUILD_XIP=/path/to/Xcode_*.xip` và nó làm

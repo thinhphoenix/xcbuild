@@ -63,7 +63,7 @@ download the pinned release (`Xcode_27.3_Release_Candidate.xip`, SHA-256
 with `sha256sum`). Then, inside WSL:
 
 ```sh
-~/.local/xcbuild/bin/sdk-extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
+xcbuild extract ~/Downloads/Xcode_27.3_Release_Candidate.xip --devdir
 ```
 
 This extracts to `~/.local/xcbuild-sdk` and assembles the shim developer dir
@@ -156,7 +156,7 @@ Work inside WSL/Linux, not on /mnt/c.
    never ask for my Apple ID). Verify its SHA-256 against
    https://thinhphoenix.github.io/xcbuild/docs/maintenance/
 3. Extract the SDK and assemble the developer dir:
-   ~/.local/xcbuild/bin/sdk-extract <xip-path> --devdir
+   xcbuild extract <xip-path> --devdir
    (extracts to ~/.local/xcbuild-sdk, assembles ~/.local/xcbuild-devdir)
 4. Persist export DEVELOPER_DIR=~/.local/xcbuild-devdir in my shell rc.
 5. Verify: xcbuild -version, xcbuild -showsdks,

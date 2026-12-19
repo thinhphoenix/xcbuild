@@ -25,6 +25,15 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
 {
     std::string const &arg = **it;
 
+    /*
+     * `extract` hands the rest of the command line to sdk-extract
+     * verbatim (including its own --flags), so stop parsing options here.
+     */
+    if (_extract) {
+        _extractArguments.push_back(arg);
+        return std::make_pair(true, std::string());
+    }
+
     if (arg == "-usage") {
         return libutil::Options::Current<bool>(&_usage, arg);
     } else if (arg == "-help") {
@@ -152,6 +161,10 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
                 return std::make_pair(false, "unknown argument " + arg);
             }
         } else {
+            if (arg == "extract" && _actions.empty() && _settings.empty()) {
+                _extract = true;
+                return std::make_pair(true, std::string());
+            }
             _actions.push_back(arg);
             return std::make_pair(true, std::string());
         }

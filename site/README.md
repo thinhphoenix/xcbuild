@@ -55,3 +55,7 @@ Build for another host by hand:
 ```sh
 DOCS_URL=https://example.com DOCS_BASE_URL=/ bun run build
 ```
+
+On Windows Git Bash, prefix with `MSYS_NO_PATHCONV=1`: MSYS rewrites a lone
+`/` in `DOCS_BASE_URL=/` to its own install path (`/C:/Users/.../git/...`),
+which breaks the site's asset URLs.

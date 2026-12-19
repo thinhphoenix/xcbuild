@@ -1,16 +1,50 @@
 # Contributing
 
-xcbuild actively welcomes contributions from the community. If you run into problems, please open an issue. Pull requests are great too!
+This is a fork of Facebook's xcbuild, maintained at
+[thinhphoenix/xcbuild](https://github.com/thinhphoenix/xcbuild), focused on
+building iOS projects on Linux (and WSL). Contributions are welcome: open an
+issue if you run into problems, and pull requests are great too.
 
 ## Getting Started
 
-To learn about xcbuild, start with the techincal overview below. Each of the components of xcbuild is documented in the `Headers` directory, with both module and API documentation available.
+To learn about xcbuild, start with the technical overview below. Each library
+is documented in its `Headers` directory, with both module and API
+documentation.
 
-If you're new to xcbuild, we have a [list of issues](https://github.com/facebook/xcbuild/labels/starter) designed for new contributors to get started in the codebase. We're always happy to help people working on these issues and learning about xcbuild.
+## Building and testing
+
+The C++ core builds with CMake + Ninja (any C++11 compiler):
+
+```sh
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build
+```
+
+The Rust components under `tools/` build with cargo:
+
+```sh
+cargo build --release --manifest-path tools/toolchain-shim/Cargo.toml
+cargo build --release --manifest-path tools/sdk-extract/Cargo.toml
+```
+
+To actually build iOS projects on Linux you also need an extracted Xcode SDK
+and the shim toolchain assembled into a `DEVELOPER_DIR`; see
+[`docs/WSL-SETUP.md`](docs/WSL-SETUP.md) and
+[`docs/MAINTENANCE.md`](docs/MAINTENANCE.md).
+
+`scripts/acceptance.sh` builds every pinned sample project (ObjC, Swift,
+Capacitor, React Native, Flutter) unsigned and then archives + exports a
+signed `.ipa`; `scripts/install.sh` installs a release tarball or builds from
+source.
 
 ## Overview
 
-To make xcbuild useful as more than just a build tool, it's built as a collection of libraries. Each of these libraries has its headers under `Headers` and `PrivateHeaders`, source code under `Sources`, and unit tests under `Tests`. Under `Tools` are the executables that use the xcbuild libraries, including `xcbuild` itself.
+To make xcbuild useful as more than just a build tool, it's built as a
+collection of libraries. Each of these libraries has its headers under
+`Headers` and `PrivateHeaders`, source code under `Sources`, and unit tests
+under `Tests`. Under `Tools` (now `tools/`) are the executables that use the
+xcbuild libraries, including `xcbuild` itself.
 
 Shared components:
 
@@ -44,21 +78,33 @@ Asset components:
 
  - `xcassets`: Parses asset catalogs into strongly-typed structures.
  - `libbom`: Reads and writes standard BOM archives.
- - `libcar`: Reads and writes asset archives archives within a BOM.
+ - `libcar`: Reads and writes asset archives within a BOM.
  - `acdriver`: Parses command line options and compiles asset catalogs.
+
+Linux tooling (not part of the original xcbuild):
+
+ - `tools/toolchain-shim`: Presents Apple build tools (clang, ld, libtool,
+   plutil, codesign, ...) backed by Linux clang/lld/LLVM and the Swift
+   toolchain, so unmodified Xcode projects can build on Linux.
+ - `tools/sdk-extract`: Extracts an Xcode `.xip` into a usable SDK tree.
+ - `Specifications/`: The `.xcspec` tool descriptions the driver reads.
+ - `patches/`: Minimal compatibility patches for third-party pods, applied
+   automatically by xcbuild at build time (or by
+   `scripts/apply-patches.sh <project-root>`).
 
 ## Style
 
-C++ can be complex, so xcbuild tries to stick with a reasonable subset modeled after Swift, Rust, and other modern langages. Prefer immutable structures and classes. Prefer passing by const reference, and avoid non-const references. Templates are avoided when possible. Exceptions and RTTI are not used.
-
-## Contributor License Agreement ("CLA")
-
-In order to accept your pull request, we need you to [submit a CLA](https://code.facebook.com/cla). You only need to do this once to work on any of Facebook's open source projects.
+C++ can be complex, so xcbuild tries to stick with a reasonable subset modeled
+after Swift, Rust, and other modern languages. Prefer immutable structures and
+classes. Prefer passing by const reference, and avoid non-const references.
+Templates are avoided when possible. Exceptions and RTTI are not used.
 
 ## Code of Conduct
 
-This project adheres to the [Open Code of Conduct](http://todogroup.org/opencodeofconduct/#xcbuild/opensource@fb.com). By participating, you are expected to honor this code.
+See [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md). By participating, you are
+expected to honor it.
 
 ## License
 
-By contributing to xcbuild you agree that your contributions will be licensed under its BSD license.
+By contributing to xcbuild you agree that your contributions will be licensed
+under its BSD license (see [`LICENSE`](LICENSE)).

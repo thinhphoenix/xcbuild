@@ -132,6 +132,35 @@ pinned hash), so `scoop update xcbuild` always gets the latest commit.
 Full from-scratch reference (including CocoaPods and the Flutter SDK):
 [`docs/WSL-SETUP.md`](docs/WSL-SETUP.md).
 
+## Install with an AI agent
+
+An agent that can run shell commands can do the setup for you. Paste this
+prompt (the full guide is on the [docs site](https://thinhphoenix.github.io/xcbuild/docs/agents)):
+
+```text
+Set up xcbuild on this machine so I can build iOS apps without a Mac.
+Work inside WSL/Linux, not on /mnt/c.
+1. Run: curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
+   and make sure ~/.local/bin is on PATH.
+2. Ask me for the path of my Xcode .xip (I downloaded it with my Apple ID -
+   never ask for my Apple ID). Verify its SHA-256 against
+   https://thinhphoenix.github.io/xcbuild/docs/maintenance/
+3. Extract and assemble the developer dir:
+   ~/.local/xcbuild/bin/sdk-extract <xip> ~/.local/xcbuild-sdk
+   bash ~/.local/xcbuild/share/xcbuild/tools/toolchain-shim/assemble-devdir.sh \
+     ~/.local/xcbuild-sdk ~/.local/xcbuild-devdir \
+     ~/.local/xcbuild/share/xcbuild ~/.local/xcbuild/bin/shim/toolchain-shim
+4. Persist export DEVELOPER_DIR=~/.local/xcbuild-devdir in my shell rc.
+5. Verify: xcbuild -version, xcbuild -showsdks,
+   xcrun --show-sdk-path --sdk iphoneos.
+6. If something fails, follow skills/xcbuild-troubleshoot/SKILL.md and fix it.
+Report what you did and what still needs me (Apple ID download, signing).
+```
+
+The `skills/` folder in this repository has ready-made agent skills
+(`xcbuild-install`, `xcbuild-ios-build`, `xcbuild-troubleshoot`) you can drop
+into `.opencode/skills/`, `.claude/skills/` or an `AGENTS.md`.
+
 ## Usage
 
 ```sh

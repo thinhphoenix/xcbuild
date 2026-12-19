@@ -12,7 +12,7 @@ otherwise clones and builds from source; needs git/cmake/ninja/
 clang/cargo for the fallback path):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 ```
 
 Installs to `~/.local/xcbuild` and links `xcbuild`/`xcodebuild`/`xcrun`

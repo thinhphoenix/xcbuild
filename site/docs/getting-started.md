@@ -10,11 +10,16 @@ The long version is [WSL setup](./wsl-setup.md).
 ## 1. Install xcbuild
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 ```
 
 Installs to `~/.local/xcbuild` and links `xcbuild`, `xcodebuild` and `xcrun`
-into `~/.local/bin` (make sure it is on `PATH`).
+into `~/.local/bin` (make sure it is on `PATH`). On Windows, the Scoop
+launcher is installed with:
+
+```powershell
+irm https://xcbuild.chila.io.vn/install.ps1 | iex
+```
 
 ## 2. Provide an Apple SDK
 

@@ -40,8 +40,11 @@ rustup default stable   # Rust: builds the shim + SDK extractor
 **2. Install xcbuild:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash
+curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash
 ```
+
+(fallback if the site is unreachable:
+`curl -fsSL https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scripts/install.sh | bash`)
 
 This downloads the release tarball when available (otherwise it clones and
 builds from source), installs to `~/.local/xcbuild`, and links `xcbuild`,
@@ -96,6 +99,9 @@ steps 1–4 above (the `curl | bash` one-liner, SDK extract, devdir assembly).
 **2. Install the Windows launcher** (PowerShell):
 
 ```powershell
+# short form (served from the docs site):
+irm https://xcbuild.chila.io.vn/install.ps1 | iex
+# or the manifest directly:
 scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json
 ```
 

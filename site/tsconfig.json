@@ -4,7 +4,9 @@
 {
   "extends": "@docusaurus/tsconfig",
   "compilerOptions": {
-    "baseUrl": ".",
+    // @docusaurus/tsconfig sets the deprecated baseUrl; silence TS 6's
+    // deprecation error. An older global/editor tsc rejects this value -
+    // use the project's tsc (bun run typecheck) instead.
     "ignoreDeprecations": "6.0",
     "strict": true
   },

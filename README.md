@@ -205,6 +205,7 @@ SDK extractor, toolchain shim, `codesign` — are Rust in `tools/`.
 | `tools/toolchain-shim/` | Rust multicall shim (clang/ld64.lld translation, swiftc, codesign, ditto, plutil…) + devdir assembly |
 | `tests/fixtures/` | Pinned samples: HelloObjC, HelloSwift, CapacitorHello, ReactNativeHello, FlutterHello |
 | `scripts/` | `acceptance.sh` (matrix), `install.sh`, `package-release.sh` |
+| `skills/` | Agent skills for using xcbuild (install, build iOS apps, troubleshoot) |
 | `docs/` | `WSL-SETUP.md`, `MAINTENANCE.md` |
 | `site/` | Docusaurus documentation site (deployed to GitHub Pages and Cloudflare Pages) |
 | `todos/` | Per-phase plans and progress (Phases 1–9, all complete) |

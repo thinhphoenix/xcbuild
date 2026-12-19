@@ -85,6 +85,7 @@ cp "$REPO/tools/toolchain-shim/assemble-devdir.sh" "$STAGE/share/xcbuild/tools/t
 cp "$REPO/scripts/acceptance.sh" "$STAGE/share/xcbuild/scripts/" 2>/dev/null || true
 cp "$REPO/scripts/apply-patches.sh" "$STAGE/share/xcbuild/scripts/" 2>/dev/null || true
 cp -a "$REPO/patches" "$STAGE/share/xcbuild/patches" 2>/dev/null || true
+cp -a "$REPO/skills" "$STAGE/share/xcbuild/skills" 2>/dev/null || true
 cp "$REPO/docs/WSL-SETUP.md" "$REPO/docs/MAINTENANCE.md" "$STAGE/share/xcbuild/docs/" 2>/dev/null || true
 cp "$REPO/LICENSE" "$STAGE/share/xcbuild/" 2>/dev/null || true
 

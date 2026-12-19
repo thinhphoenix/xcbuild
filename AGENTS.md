@@ -118,6 +118,32 @@ in its area:
 - `codesign-ipa-packaging` — Rust `codesign` and `.ipa` packaging.
 - `framework-project-integration` — Capacitor/RN/Flutter sample verification.
 
+## Documentation site (`site/`)
+
+- Docusaurus (Rspack, bun). Repo Markdown is copied into `site/docs/` by
+  `uv run python site/scripts/gen-docs.py`; edit the source files and
+  regenerate instead of editing generated pages.
+- Build: `cd site && bun install && bun run build`. `DOCS_URL`/`DOCS_BASE_URL`
+  select the host: GitHub Pages uses `/xcbuild/`, the custom domains use `/`.
+  On Windows Git Bash prefix with `MSYS_NO_PATHCONV=1` (MSYS rewrites a lone
+  `/` to its own install path).
+- Deploy: `.github/workflows/docs.yml` publishes GitHub Pages
+  (`thinhphoenix.github.io/xcbuild`) and, once secrets exist, Cloudflare
+  Pages project `xcbuild-docs` (`xcbuild.chila.io.vn`,
+  `xcbuild.thinhphoenix.runs-on.dev` via the runs-on.dev registry CNAME).
+- Vietnamese lives in `site/i18n/vi/` (`bun run write-translations --
+  --locale vi` regenerates the theme JSON skeletons); untranslated pages
+  fall back to English.
+
+## Distribution
+
+- Windows: the Scoop package (`scoop/xcbuild.json`) is only a launcher that
+  forwards into WSL — install it once.
+- Linux/WSL (the real toolchain): `scripts/install.sh`, short form
+  `curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash`.
+- Keep tagging GitHub releases as `vX.Y.Z`: the Scoop manifest's
+  checkver/autoupdate matches on those tags.
+
 ## TODO.md
 - Markdown files are always CAPITALIZED (TODO.md, todos/PHASE-1-SETUP.md).
 - When working from TODO.md (or todos/*.md): after each finished task or phase, tick the checkbox and recalculate the progress bars (phase + overall) before moving on. Never leave a stale percentage.

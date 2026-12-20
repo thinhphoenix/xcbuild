@@ -1,6 +1,6 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 93% (43/46)
+Progress: █████████████░ 93% (44/47)
 
 Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, App Store Connect tooling, MCP servers, on-device debugging, simulator run/test.
 
@@ -373,6 +373,14 @@ below is honest about what is verified vs still open; the overall
   31/31. The shim wraps clang with ccache (`CCACHE_DEPEND=1`,
   sloppiness `modules`, content-hashed VFS overlays), verified with a
   miss-then-direct-hit compile test.
+- [x] Verified on real projects across stacks on WSL: Flutter (Debug, and
+  Profile/AOT with a locally built arm64 gen_snapshot), bare React Native
+  (Release/Hermes), Capacitor, Lynx engine, and plain Swift/Objective-C apps
+  on an iPhone. Fixed what they exposed: product references resolved per
+  producing target, xcconfig paths mixing symlinks with `..`, conditional
+  build settings (`[sdk=...]`, `[arch=...]`) in project files and xcspec
+  conditions, `@rpath` install names for frameworks, module map umbrella and
+  Swift submodule handling, `BuiltInBuildRules.plist` flattening.
 - [ ] Ship macro plugins reproducibly: build/install
   `ExpoModulesMacros` + the `SwiftUIMacros` stub from the installer or
   release tarball (currently manual local builds under

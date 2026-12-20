@@ -87,6 +87,10 @@ AddImplicitDependencies(DependenciesContext const &context, pbxproj::PBX::Target
         }
 
         for (pbxproj::PBX::BuildFile::shared_ptr const &file : buildPhase->files()) {
+            if (file->fileRef() == nullptr) {
+                /* A build file without a file reference has no dependency. */
+                continue;
+            }
             switch (file->fileRef()->type()) {
                 case pbxproj::PBX::GroupItem::Type::ReferenceProxy: {
                     /* A implicit dependency referencing the product of another target through a direct reference to that target's product. */

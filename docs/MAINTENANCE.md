@@ -110,6 +110,19 @@ importer types as `@Sendable (Int) -> Void` whenever the Swift 6
 `ExpoModulesCore` module is imported from a Swift 5 target. Patches change only
 build inputs — the resulting app's behaviour and ABI are unchanged.
 
+## Swift macro plugins
+
+Apple's Swift macro plugins ship as Mach-O dylibs inside the Xcode toolchain and cannot run
+on Linux. The shim loads Linux ELF replacements from `~/.local/xcbuild/macro-plugins`
+(or `XCBUILD_MACRO_PLUGIN_DIR`):
+
+- `SwiftUIMacros` - the `@State` stub in `tools/swiftui-macro-stub`;
+- `ExpoModulesMacros` - built from a project's Expo Swift package.
+
+Build them with `scripts/build-macro-plugins.sh [--expo-package <dir>]` and ship them in
+the release tarball with `scripts/package-release.sh ... --macro-plugins <dir>`.
+`install.sh` keeps an existing `macro-plugins/` directory across reinstalls.
+
 ## Pinned versions
 
 | Component | Pin |

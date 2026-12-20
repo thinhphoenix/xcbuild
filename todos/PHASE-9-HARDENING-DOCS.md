@@ -1,6 +1,6 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 94% (45/48)
+Progress: █████████████░ 94% (46/49)
 
 Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, App Store Connect tooling, MCP servers, on-device debugging, simulator run/test.
 
@@ -381,10 +381,13 @@ below is honest about what is verified vs still open; the overall
   build settings (`[sdk=...]`, `[arch=...]`) in project files and xcspec
   conditions, `@rpath` install names for frameworks, module map umbrella and
   Swift submodule handling, `BuiltInBuildRules.plist` flattening.
-- [ ] Ship macro plugins reproducibly: build/install
-  `ExpoModulesMacros` + the `SwiftUIMacros` stub from the installer or
-  release tarball (currently manual local builds under
-  `~/.local/xcbuild/macro-plugins`).
+- [x] Ship macro plugins reproducibly: `scripts/build-macro-plugins.sh`
+  builds `SwiftUIMacros` (from `tools/swiftui-macro-stub`) and
+  `ExpoModulesMacros` (from a given Expo Swift package),
+  `scripts/package-release.sh --macro-plugins <dir>` puts them in the
+  release tarball under `macro-plugins/`, and `install.sh` keeps an
+  existing directory across reinstalls. Verified: the tarball contains
+  `macro-plugins/SwiftUIMacros` and `macro-plugins/ExpoModulesMacros`.
 - [ ] Widen SPM driver narrowness: multiple Swift targets, static
   Swift library products, external/binary package dependencies
   (currently rejected loudly).

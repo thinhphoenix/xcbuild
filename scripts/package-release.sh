@@ -22,6 +22,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD_DIR=$REPO/build
 SHIM_BIN=$REPO/tools/toolchain-shim/target/release/toolchain-shim
 SDK_EXTRACT_BIN=$REPO/tools/sdk-extract/target/release/sdk-extract
+MACRO_PLUGINS=""
 STAGE=""
 TARBALL=""
 
@@ -32,6 +33,7 @@ while [ $# -gt 0 ]; do
     --build-dir) BUILD_DIR=$2; shift 2 ;;
     --shim-bin) SHIM_BIN=$2; shift 2 ;;
     --sdk-extract-bin) SDK_EXTRACT_BIN=$2; shift 2 ;;
+    --macro-plugins) MACRO_PLUGINS=$2; shift 2 ;;
     --repo) REPO=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -88,6 +90,13 @@ cp -a "$REPO/patches" "$STAGE/share/xcbuild/patches" 2>/dev/null || true
 cp -a "$REPO/skills" "$STAGE/share/xcbuild/skills" 2>/dev/null || true
 cp "$REPO/docs/WSL-SETUP.md" "$REPO/docs/MAINTENANCE.md" "$STAGE/share/xcbuild/docs/" 2>/dev/null || true
 cp "$REPO/LICENSE" "$STAGE/share/xcbuild/" 2>/dev/null || true
+
+# Linux Swift macro plugins (built with scripts/build-macro-plugins.sh).
+# install.sh preserves an existing macro-plugins/ directory on reinstall.
+if [ -n "$MACRO_PLUGINS" ]; then
+  [ -d "$MACRO_PLUGINS" ] || { echo "warning: --macro-plugins $MACRO_PLUGINS not a directory" >&2; }
+  cp -a "$MACRO_PLUGINS" "$STAGE/macro-plugins" 2>/dev/null || true
+fi
 
 echo "staged install tree at $STAGE"
 

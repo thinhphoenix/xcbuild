@@ -3,6 +3,17 @@
 Deferred ideas, not counted in the phase progress. Pull one into a phase file
 when it is picked up.
 
+## Flutter AOT (deferred 20/12)
+
+- **Ship a Linux-host arm64 `gen_snapshot`** so Flutter Profile/Release
+  builds work out of the box: build it from the Flutter engine source
+  (host Linux, target iOS defines, `--runtime-mode=profile`), run it under
+  qemu-aarch64, and install it as `ios-profile/gen_snapshot_arm64` (and the
+  release variant) via a wrapper. The approach is proven (a Profile Flutter
+  app ran on an iPhone) but the engine checkout was cleaned up; it needs a
+  fresh `gclient sync` + build (hours) and adds a large binary to the
+  tarball. Alternative: document the macOS/CI AOT path.
+
 ## Device support (deferred 19/12)
 
 - **Install / run / logs on a USB-connected iPhone**, like other

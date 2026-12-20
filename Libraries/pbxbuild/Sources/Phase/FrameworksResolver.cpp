@@ -85,6 +85,7 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
 
         bool createUniversalBinary = targetEnvironment.architectures().size() > 1;
         std::vector<Tool::Input> universalBinaryInputs;
+        bool linkedBinary = false;
 
         for (std::string const &arch : targetEnvironment.architectures()) {
             pbxsetting::Environment archEnvironment = pbxsetting::Environment(variantEnvironment);
@@ -125,13 +126,15 @@ resolve(Phase::Environment const &phaseEnvironment, Phase::Context *phaseContext
             } else {
                 linkerResolver->resolve(&phaseContext->toolContext(), archEnvironment, sourceOutputs, files, variantProductsOutput, linkerArguments, linkerExecutable);
             }
+            linkedBinary = true;
         }
 
         if (createUniversalBinary) {
             lipoResolver->resolve(&phaseContext->toolContext(), variantEnvironment, universalBinaryInputs, { }, variantProductsOutput, { });
         }
 
-        if (variantEnvironment.resolve("DEBUG_INFORMATION_FORMAT") == "dwarf-with-dsym" && (binaryType != "staticlib" && binaryType != "mh_object")) {
+        /* No binary was linked (source-less wrapper bundle): no dSYM either. */
+        if (linkedBinary && variantEnvironment.resolve("DEBUG_INFORMATION_FORMAT") == "dwarf-with-dsym" && (binaryType != "staticlib" && binaryType != "mh_object")) {
             Tool::Input outputInput = Tool::Input(variantProductsOutput, nullptr);
             std::string dsymfile = variantEnvironment.resolve("DWARF_DSYM_FOLDER_PATH") + "/" + variantEnvironment.resolve("DWARF_DSYM_FILE_NAME");
             dsymutilResolver->resolve(&phaseContext->toolContext(), variantEnvironment, { outputInput }, std::vector<std::string>({dsymfile}));

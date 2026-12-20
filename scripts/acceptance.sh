@@ -11,7 +11,7 @@
 #
 # Usage:
 #   scripts/acceptance.sh [--clean] [sample ...]
-# Samples: helloswift helloobjc capacitor reactnative flutter
+# Samples: helloswift helloobjc capacitorspm capacitor reactnative flutter
 #          (default: all)
 # --clean  wipe each sample's DerivedData first (clean-environment run)
 #
@@ -31,7 +31,7 @@ for arg in "$@"; do
   esac
 done
 if [ ${#SAMPLES[@]} -eq 0 ]; then
-  SAMPLES=(helloswift helloobjc capacitor reactnative flutter)
+  SAMPLES=(helloswift helloobjc capacitorspm capacitor reactnative flutter)
 fi
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -212,6 +212,13 @@ for sample in "${SAMPLES[@]}"; do
       build_args="-project Hello.xcodeproj -target App -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO ARCHS=arm64"
       derived_glob="$DERIVED/Hello-*"
       ;;
+    capacitorspm)
+      dir="$WORK_DIR/acceptance-src/CapacitorSPM"
+      mkdir -p "$(dirname "$dir")"
+      rm -rf "$dir"; cp -a "$REPO_ROOT/tests/fixtures/CapacitorSPM" "$dir"
+      build_args="-project App.xcodeproj -target App -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO ARCHS=arm64"
+      derived_glob="$DERIVED/App-*"
+      ;;
     capacitor)
       ensure_generated capacitor
       dir="$WORK_DIR/CapacitorHello"
@@ -262,6 +269,9 @@ for sample in "${SAMPLES[@]}"; do
           && pass "$sample" "flutter_assets" || fail "$sample" "flutter_assets" ;;
       capacitor)
         [ -f "$extracted_app/capacitor.config.json" ] && pass "$sample" "capacitor-config" || fail "$sample" "capacitor-config" ;;
+      capacitorspm)
+        strings "$extracted_app/App" | grep -q "hello from capacitor" \
+          && pass "$sample" "spm-linked" || fail "$sample" "spm-linked" ;;
     esac
   fi
 done

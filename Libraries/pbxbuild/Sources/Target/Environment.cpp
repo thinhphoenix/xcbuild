@@ -8,19 +8,23 @@
 
 #include <pbxbuild/Target/Environment.h>
 #include <pbxbuild/Build/Context.h>
+#include <pbxbuild/SwiftPackage/Build.h>
 #include <pbxsetting/Environment.h>
 #include <pbxsetting/Level.h>
 #include <pbxsetting/Setting.h>
 #include <pbxsetting/Type.h>
 #include <pbxsetting/XC/Config.h>
 #include <libutil/FSUtil.h>
+#include <libutil/Filesystem.h>
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <set>
 
 namespace Build = pbxbuild::Build;
 namespace Target = pbxbuild::Target;
+namespace SwiftPackage = pbxbuild::SwiftPackage;
 using pbxbuild::WorkspaceContext;
 using libutil::FSUtil;
 
@@ -324,6 +328,139 @@ ExecutablePathsLevel(std::vector<std::string> const &executablePaths)
     });
 }
 
+static std::string
+QuoteSettingValue(std::string const &value)
+{
+    if (value.find_first_of(" \t\"'\\") == std::string::npos) {
+        return value;
+    }
+    std::string out = "\"";
+    for (char c : value) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+        }
+        out += c;
+    }
+    out += "\"";
+    return out;
+}
+
+/*
+ * Builds the Swift packages a target depends on (from its
+ * packageProductDependencies) and turns the resulting artifacts into build
+ * settings: module and header search paths, module map registrations, and
+ * linker flags. Products are built into the target's own products and
+ * intermediates directories, so the usual -I/-F on BUILT_PRODUCTS_DIR also
+ * finds the Swift modules.
+ */
+static pbxsetting::Level
+SwiftPackageLevel(pbxproj::PBX::Target::shared_ptr const &target, pbxsetting::Environment const &environment)
+{
+    if (target->packageProductDependencies().empty()) {
+        return pbxsetting::Level({});
+    }
+
+    pbxproj::PBX::Project::shared_ptr project = target->project();
+    if (project == nullptr) {
+        return pbxsetting::Level({});
+    }
+
+    /* Local package references, by the identifier product dependencies use. */
+    std::map<std::string, std::string> packageDirectories;
+    for (pbxproj::PBX::Project::PackageReference const &reference : project->packageReferences()) {
+        if (reference.kind() == pbxproj::PBX::Project::PackageReference::Kind::Local && !reference.relativePath().empty()) {
+            packageDirectories[reference.blueprintIdentifier()] = FSUtil::ResolveRelativePath(reference.relativePath(), project->sourceRoot());
+        }
+    }
+
+    std::string configuration = environment.resolve("CONFIGURATION");
+    std::string platform = environment.resolve("PLATFORM_NAME");
+    std::vector<std::string> architectures = pbxsetting::Type::ParseList(environment.resolve("ARCHS"));
+    std::string arch = architectures.empty() ? environment.resolve("CURRENT_ARCH") : architectures.front();
+    std::string symroot = environment.resolve("SYMROOT");
+    std::string objroot = environment.resolve("OBJROOT");
+    std::string tempDir = environment.resolve("TARGET_TEMP_DIR");
+
+    std::vector<std::string> frameworkSearchPaths;
+    std::vector<std::string> swiftIncludePaths;
+    std::vector<std::string> headerSearchPaths;
+    std::vector<std::string> swiftFlags;
+    std::vector<std::string> linkerFlags;
+
+    auto appendUnique = [](std::vector<std::string> *values, std::string const &value) {
+        if (!value.empty() && std::find(values->begin(), values->end(), value) == values->end()) {
+            values->push_back(value);
+        }
+    };
+
+    libutil::Filesystem *filesystem = libutil::Filesystem::GetDefaultUNSAFE();
+    for (pbxproj::PBX::SwiftPackageProductDependency::shared_ptr const &dependency : target->packageProductDependencies()) {
+        if (dependency->isPlugin()) {
+            continue;
+        }
+
+        auto directory = packageDirectories.find(dependency->packageReference());
+        if (directory == packageDirectories.end()) {
+            fprintf(stderr, "warning: Swift package product '%s' is not from a local package reference; skipping\n", dependency->productName().c_str());
+            continue;
+        }
+
+        SwiftPackage::BuildParameters parameters;
+        parameters.packageDirectory = directory->second;
+        parameters.configuration = configuration;
+        parameters.sdk = platform;
+        parameters.arch = arch;
+        parameters.derivedDataPath = tempDir;
+        parameters.scheme = dependency->productName();
+        parameters.actions.push_back("build");
+        parameters.settings["SYMROOT"] = symroot;
+        parameters.settings["OBJROOT"] = objroot;
+
+        ext::optional<SwiftPackage::ProductArtifacts> artifacts =
+            SwiftPackage::Build::Run(parameters, nullptr, nullptr, filesystem);
+        if (!artifacts) {
+            fprintf(stderr, "error: unable to build Swift package product '%s'\n", dependency->productName().c_str());
+            continue;
+        }
+
+        for (std::string const &swiftmodule : artifacts->swiftmodulePaths) {
+            appendUnique(&swiftIncludePaths, FSUtil::GetDirectoryName(swiftmodule));
+        }
+        for (std::string const &moduleMap : artifacts->moduleMapPaths) {
+            swiftFlags.push_back("-Xcc");
+            swiftFlags.push_back("-fmodule-map-file=" + moduleMap);
+        }
+        for (std::string const &header : artifacts->headerSearchPaths) {
+            appendUnique(&headerSearchPaths, header);
+        }
+        for (std::string const &flag : artifacts->linkerFlags) {
+            appendUnique(&linkerFlags, flag);
+        }
+        if (!artifacts->frameworkPath.empty()) {
+            appendUnique(&frameworkSearchPaths, FSUtil::GetDirectoryName(artifacts->frameworkPath));
+        }
+    }
+
+    std::vector<pbxsetting::Setting> settings;
+    auto addList = [&](std::string const &name, std::vector<std::string> const &values) {
+        if (values.empty()) {
+            return;
+        }
+        std::string joined;
+        for (std::string const &value : values) {
+            joined += (joined.empty() ? "" : " ") + QuoteSettingValue(value);
+        }
+        settings.push_back(pbxsetting::Setting::Parse(name, "$(inherited) " + joined));
+    };
+    addList("FRAMEWORK_SEARCH_PATHS", frameworkSearchPaths);
+    addList("SWIFT_INCLUDE_PATHS", swiftIncludePaths);
+    addList("HEADER_SEARCH_PATHS", headerSearchPaths);
+    addList("OTHER_SWIFT_FLAGS", swiftFlags);
+    addList("OTHER_LDFLAGS", linkerFlags);
+
+    return pbxsetting::Level(settings);
+}
+
 ext::optional<Target::Environment> Target::Environment::
 Create(Build::Environment const &buildEnvironment, Build::Context const &buildContext, pbxproj::PBX::Target::shared_ptr const &target)
 {
@@ -516,6 +653,12 @@ Create(Build::Environment const &buildEnvironment, Build::Context const &buildCo
     std::vector<std::string> executablePaths = sdkManager->executablePaths(sdk->platform(), sdk, toolchains);
     executablePaths.insert(executablePaths.end(), buildEnvironment.baseExecutablePaths().begin(), buildEnvironment.baseExecutablePaths().end());
     environment.insertFront(ExecutablePathsLevel(executablePaths), false);
+
+    /*
+     * Swift package products this target depends on: build them and add
+     * their module/header search paths and linker flags.
+     */
+    environment.insertFront(SwiftPackageLevel(target, environment), false);
 
     auto buildRules = Target::BuildRules::Create(buildEnvironment.specManager(), specDomains, target);
     auto buildFileDisambiguation = BuildFileDisambiguation(target);

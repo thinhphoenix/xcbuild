@@ -23,10 +23,15 @@ description: "Known limitations of building iOS apps on Linux without a Mac, pin
   `--verify` are implemented; `XCBUILD_CODESIGN_PLACEHOLDER=1`
   retains the old no-op mode for flows that only need a build to
   complete (e.g. the Flutter tool's assemble step).
-- **Swift Package Manager is unsupported** (xcbuild has no SPM
-  resolver). Flutter's template therefore disables SPM in favor of
-  CocoaPods; pure-SPM projects (newer Capacitor/RN majors) are out of
-  scope for the pinned fixtures.
+- **Swift Package Manager support is partial.** The SPM engine
+  (`pbxbuild::SwiftPackage`) builds local path packages and remote
+  packages fetched by `swift package resolve`, across multiple Swift and
+  Clang targets, for static, dynamic and automatic library products, and
+  links XCFramework binary targets (iOS slice). App targets consume
+  them through `packageReferences`/`packageProductDependencies`.
+  Package plugins/macros, executable products and package resource
+  bundles are not supported. Flutter's template still disables SPM in
+  favor of CocoaPods for the pinned fixture.
 - **Flutter is Debug-only.** Profile/Release AOT snapshots need
   `gen_snapshot_arm64`, a Mach-O binary that cannot run on Linux.
   Debug builds (kernel snapshot via the Dart frontend server) work.
@@ -112,6 +117,19 @@ bridges `expo-notifications`' delegate completion handler, which the Clang
 importer types as `@Sendable (Int) -> Void` whenever the Swift 6
 `ExpoModulesCore` module is imported from a Swift 5 target. Patches change only
 build inputs — the resulting app's behaviour and ABI are unchanged.
+
+## Swift macro plugins
+
+Apple's Swift macro plugins ship as Mach-O dylibs inside the Xcode toolchain and cannot run
+on Linux. The shim loads Linux ELF replacements from `~/.local/xcbuild/macro-plugins`
+(or `XCBUILD_MACRO_PLUGIN_DIR`):
+
+- `SwiftUIMacros` - the `@State` stub in `tools/swiftui-macro-stub`;
+- `ExpoModulesMacros` - built from a project's Expo Swift package.
+
+Build them with `scripts/build-macro-plugins.sh [--expo-package <dir>]` and ship them in
+the release tarball with `scripts/package-release.sh ... --macro-plugins <dir>`.
+`install.sh` keeps an existing `macro-plugins/` directory across reinstalls.
 
 ## Pinned versions
 

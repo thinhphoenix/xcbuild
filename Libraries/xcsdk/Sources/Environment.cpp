@@ -13,6 +13,8 @@
 #include <process/Context.h>
 #include <process/User.h>
 
+#include <cstdlib>
+
 using xcsdk::Environment;
 using libutil::Filesystem;
 using libutil::FSUtil;
@@ -57,13 +59,27 @@ ResolveDeveloperRoot(Filesystem const *filesystem, std::string const &path)
 ext::optional<std::string> Environment::
 DeveloperRoot(process::User const *user, process::Context const *processContext, Filesystem const *filesystem)
 {
-    if (auto path = processContext->environmentVariable("DEVELOPER_DIR")) {
-        if ((path = processContext->shellExpand(*path))) {
-            return ResolveDeveloperRoot(filesystem, *path);
+    if (processContext != nullptr) {
+        if (auto path = processContext->environmentVariable("DEVELOPER_DIR")) {
+            if ((path = processContext->shellExpand(*path))) {
+                return ResolveDeveloperRoot(filesystem, *path);
+            }
+        }
+    } else if (char const *path = getenv("DEVELOPER_DIR")) {
+        if (*path != '\0') {
+            return ResolveDeveloperRoot(filesystem, path);
         }
     }
 
-    ext::optional<std::string> userHomeDirectory = user->userHomeDirectory();
+    ext::optional<std::string> userHomeDirectory;
+    if (user != nullptr) {
+        userHomeDirectory = user->userHomeDirectory();
+    }
+    if (!userHomeDirectory) {
+        if (char const *home = getenv("HOME")) {
+            userHomeDirectory = std::string(home);
+        }
+    }
 
     if (userHomeDirectory) {
         if (auto path = filesystem->readSymbolicLinkCanonical(UserDeveloperRootLink(*userHomeDirectory))) {

@@ -31,6 +31,7 @@ add_library(pbxproj
             Sources/PBX/RezBuildPhase.cpp
             Sources/PBX/ShellScriptBuildPhase.cpp
             Sources/PBX/SourcesBuildPhase.cpp
+            Sources/PBX/SwiftPackageProductDependency.cpp
             Sources/PBX/Target.cpp
             Sources/PBX/VariantGroup.cpp
             Sources/PBX/ContainerItemProxy.cpp
@@ -47,4 +48,8 @@ install(TARGETS pbxproj DESTINATION usr/lib)
 
 add_executable(dump_xcodeproj Tools/dump_xcodeproj.cpp)
 target_link_libraries(dump_xcodeproj pbxproj xcscheme pbxsetting util plist)
+
+if (BUILD_TESTING)
+  ADD_UNIT_GTEST(pbxproj Project Tests/test_Project.cpp)
+endif ()
 

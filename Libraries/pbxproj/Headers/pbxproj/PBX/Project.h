@@ -40,6 +40,62 @@ public:
     };
 
 public:
+    /*
+     * A Swift package referenced from the project (`packageReferences`):
+     * either a local package (a path relative to the project directory) or
+     * a remote package (a repository URL and version requirement).
+     */
+    class PackageReference {
+    public:
+        enum class Kind {
+            Local,
+            Remote,
+            Unknown,
+        };
+
+    private:
+        std::string _blueprintIdentifier;
+        Kind        _kind;
+        std::string _relativePath;
+        std::string _repositoryURL;
+        std::string _requirementKind;
+        std::string _minimumVersion;
+        std::string _maximumVersion;
+        std::string _exactVersion;
+        std::string _branch;
+        std::string _revision;
+
+    public:
+        PackageReference();
+
+    public:
+        inline std::string const &blueprintIdentifier() const
+        { return _blueprintIdentifier; }
+        inline Kind kind() const
+        { return _kind; }
+        inline std::string const &relativePath() const
+        { return _relativePath; }
+        inline std::string const &repositoryURL() const
+        { return _repositoryURL; }
+        inline std::string const &requirementKind() const
+        { return _requirementKind; }
+        inline std::string const &minimumVersion() const
+        { return _minimumVersion; }
+        inline std::string const &maximumVersion() const
+        { return _maximumVersion; }
+        inline std::string const &exactVersion() const
+        { return _exactVersion; }
+        inline std::string const &branch() const
+        { return _branch; }
+        inline std::string const &revision() const
+        { return _revision; }
+
+    protected:
+        friend class pbxproj::PBX::Project;
+        bool parse(Context &context, std::string const &identifier);
+    };
+
+public:
     typedef std::shared_ptr <Project> shared_ptr;
     typedef std::vector <shared_ptr> vector;
 
@@ -61,6 +117,7 @@ private:
     std::string                        _projectDirPath;
     std::string                        _projectRoot;
     std::vector<ProjectReference>      _projectReferences;
+    std::vector<PackageReference>      _packageReferences;
     Target::vector                     _targets;
     FileReference::vector              _fileReferences;
     bool                               _minimizedProjectReferenceProxies;
@@ -109,6 +166,9 @@ public:
 public:
     inline std::vector<ProjectReference> const &projectReferences() const
     { return _projectReferences; }
+
+    inline std::vector<PackageReference> const &packageReferences() const
+    { return _packageReferences; }
 
 public:
     inline Target::vector const &targets() const

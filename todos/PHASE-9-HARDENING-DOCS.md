@@ -1,6 +1,6 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 94% (46/49)
+Progress: ██████████████ 100% (47/47)
 
 Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, App Store Connect tooling, MCP servers, on-device debugging, simulator run/test.
 
@@ -95,6 +95,12 @@ Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible
   pointing outside are dereferenced (CocoaPods compatibility-header
   scripts copy the relative symlinks under Pods/Headers/Public and
   append to them). Covered by Rust unit tests (10 passing).
+- Shim: Xcode's `-enforce-exclusivity=runtime` (the spec default; also
+  `full`/`on`/`compile-time`/`off`) is normalized to `none` before
+  invoking Linux swiftc, which accepts only `none`. Without it every
+  Swift compile failed with `unsupported argument 'runtime' to option
+  '-enforce-exclusivity='`. Covered by a Rust unit test
+  (`cargo test` 32/32).
 
 ## Post-release follow-ups: real Expo project (ppsm)
 
@@ -388,9 +394,29 @@ below is honest about what is verified vs still open; the overall
   release tarball under `macro-plugins/`, and `install.sh` keeps an
   existing directory across reinstalls. Verified: the tarball contains
   `macro-plugins/SwiftUIMacros` and `macro-plugins/ExpoModulesMacros`.
-- [ ] Widen SPM driver narrowness: multiple Swift targets, static
-  Swift library products, external/binary package dependencies
-  (currently rejected loudly).
+- [x] Widen SPM driver narrowness: multiple Swift targets, static
+  Swift library products, external/binary package dependencies. The
+  engine (now `pbxbuild::SwiftPackage`, shared with project builds)
+  loads the whole package graph (`swift package resolve` into a scratch
+  directory for remote dependencies, checkouts matched by identity;
+  local path packages loaded directly), compiles every Swift target in
+  a product's closure (module + whole-module object, library-evolution
+  retry kept), archives static products, links dynamic ones (framework
+  carrying every dependency module under `Modules/`), and links
+  XCFramework binary targets (iOS slice: framework or static library +
+  headers + modulemap). `PBXProject.packageReferences`,
+  `PBXNativeTarget.packageProductDependencies` and
+  `PBXBuildFile.productRef` are parsed (new `test_pbxproj_Project`),
+  and a target's package products are built when its environment is
+  created, injecting `FRAMEWORK_SEARCH_PATHS`, `SWIFT_INCLUDE_PATHS`,
+  `HEADER_SEARCH_PATHS`, module-map registrations in
+  `OTHER_SWIFT_FLAGS` and `OTHER_LDFLAGS`. Fixtures: `SPMHello`,
+  `SPMChain` (local package, two Swift targets, Clang target, static
+  product) and `CapacitorSPM` (App.xcodeproj -> CapApp-SPM ->
+  Capacitor, added to `acceptance.sh`). Verified: all fixtures build,
+  acceptance `capacitorspm` passes unsigned/archive/export/verify, a
+  `file://` git dependency resolves and builds, an XCFramework binary
+  target links, `ctest` 56/56.
 - [x] Complete the Swift compiler spec beyond `OTHER_SWIFT_FLAGS` and
   C++ interop: mapped `SWIFT_ACTIVE_COMPILATION_CONDITIONS`, `ENABLE_TESTABILITY`,
   `SWIFT_TREAT_WARNINGS_AS_ERRORS`, `GCC_TREAT_WARNINGS_AS_ERRORS`,

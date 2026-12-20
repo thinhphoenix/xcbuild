@@ -3896,6 +3896,28 @@ fn swift_forward_class_shadow(out: &mut Vec<String>) {
     out.push(overlay_path.display().to_string());
 }
 
+/// Linux swiftc only accepts `-enforce-exclusivity=none`; Xcode passes
+/// `runtime` (or `full`) by default. The checks are runtime diagnostics, so
+/// turn them off instead of failing the compile with "unsupported argument".
+fn translate_enforce_exclusivity(args: &mut [String]) {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "-enforce-exclusivity" {
+            if i + 1 < args.len() && args[i + 1] != "none" {
+                args[i + 1] = "none".to_string();
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(value) = args[i].strip_prefix("-enforce-exclusivity=") {
+            if value != "none" {
+                args[i] = "-enforce-exclusivity=none".to_string();
+            }
+        }
+        i += 1;
+    }
+}
+
 fn swift_mode(argv: &[String]) -> ! {
     let mut out: Vec<String> = argv.to_vec();
 
@@ -4736,6 +4758,10 @@ fn swift_mode(argv: &[String]) -> ! {
     // (see swift_forward_class_shadow): Linux swiftc drops the ObjC methods
     // that use them, which breaks Swift call sites passing the Swift class.
     swift_forward_class_shadow(&mut out);
+
+    // Xcode's default exclusivity enforcement values are not accepted by the
+    // Linux compiler (see translate_enforce_exclusivity).
+    translate_enforce_exclusivity(&mut out);
 
     if let Ok(trace) = env::var("TOOLCHAIN_SHIM_TRACE") {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&trace) {
@@ -6859,6 +6885,22 @@ mod tests {
             Some(("ios".to_string(), "12.0".to_string()))
         );
         assert_eq!(sdk_platform_version("/nonexistent/Unknown.sdk"), None);
+    }
+
+    #[test]
+    fn enforce_exclusivity_values_normalized() {
+        // Xcode's defaults (runtime/full) are rejected by Linux swiftc.
+        let mut a = argv(&["-enforce-exclusivity=runtime", "-c", "x.swift"]);
+        translate_enforce_exclusivity(&mut a);
+        assert_eq!(a, argv(&["-enforce-exclusivity=none", "-c", "x.swift"]));
+
+        let mut b = argv(&["-enforce-exclusivity", "full", "-c", "x.swift"]);
+        translate_enforce_exclusivity(&mut b);
+        assert_eq!(b, argv(&["-enforce-exclusivity", "none", "-c", "x.swift"]));
+
+        let mut c = argv(&["-enforce-exclusivity=none"]);
+        translate_enforce_exclusivity(&mut c);
+        assert_eq!(c, argv(&["-enforce-exclusivity=none"]));
     }
 
     #[test]

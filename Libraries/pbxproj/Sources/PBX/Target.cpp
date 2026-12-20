@@ -71,6 +71,7 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     auto BCL = context.indirect <XC::ConfigurationList> (&unpack, "buildConfigurationList", &BCLID);
     auto BPs = unpack.cast <plist::Array> ("buildPhases");
     auto Ds  = unpack.cast <plist::Array> ("dependencies");
+    auto PPDs = unpack.cast <plist::Array> ("packageProductDependencies");
 
     if (!unpack.complete(check)) {
         fprintf(stderr, "%s", unpack.errorText().c_str());
@@ -172,6 +173,21 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
                 }
 
                 _dependencies.push_back(TD);
+            }
+        }
+    }
+
+    if (PPDs != nullptr) {
+        for (size_t n = 0; n < PPDs->count(); n++) {
+            std::string PPDID;
+            auto PPDd = context.get <SwiftPackageProductDependency> (PPDs->value(n), &PPDID);
+            if (PPDd != nullptr) {
+                auto PPD = context.parseObject(context.swiftPackageProductDependencies, PPDID, PPDd);
+                if (!PPD) {
+                    return false;
+                }
+
+                _packageProductDependencies.push_back(PPD);
             }
         }
     }

@@ -63,6 +63,7 @@ add_library(pbxbuild
             Sources/Build/Context.cpp
             Sources/Build/Environment.cpp
             Sources/Build/DependencyResolver.cpp
+            Sources/SwiftPackage/Build.cpp
             )
 
 target_link_libraries(pbxbuild PUBLIC xcsdk xcworkspace xcscheme pbxproj pbxspec pbxsetting dependency process util plist ext)

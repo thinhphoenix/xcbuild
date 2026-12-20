@@ -20,10 +20,15 @@
   `--verify` are implemented; `XCBUILD_CODESIGN_PLACEHOLDER=1`
   retains the old no-op mode for flows that only need a build to
   complete (e.g. the Flutter tool's assemble step).
-- **Swift Package Manager is unsupported** (xcbuild has no SPM
-  resolver). Flutter's template therefore disables SPM in favor of
-  CocoaPods; pure-SPM projects (newer Capacitor/RN majors) are out of
-  scope for the pinned fixtures.
+- **Swift Package Manager support is partial.** The SPM engine
+  (`pbxbuild::SwiftPackage`) builds local path packages and remote
+  packages fetched by `swift package resolve`, across multiple Swift and
+  Clang targets, for static, dynamic and automatic library products, and
+  links XCFramework binary targets (iOS slice). App targets consume
+  them through `packageReferences`/`packageProductDependencies`.
+  Package plugins/macros, executable products and package resource
+  bundles are not supported. Flutter's template still disables SPM in
+  favor of CocoaPods for the pinned fixture.
 - **Flutter is Debug-only.** Profile/Release AOT snapshots need
   `gen_snapshot_arm64`, a Mach-O binary that cannot run on Linux.
   Debug builds (kernel snapshot via the Dart frontend server) work.

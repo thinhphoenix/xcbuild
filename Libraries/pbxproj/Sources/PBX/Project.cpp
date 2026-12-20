@@ -84,6 +84,7 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     auto PDP  = unpack.cast <plist::String> ("projectDirPath");
     auto PR   = unpack.cast <plist::String> ("projectRoot");
     auto PRs  = unpack.cast <plist::Array> ("projectReferences");
+    auto Pkgs = unpack.cast <plist::Array> ("packageReferences");
     auto MPRP = unpack.coerce <plist::Integer> ("minimizedProjectReferenceProxies");
     auto POV  = unpack.coerce <plist::Integer> ("preferredProjectObjectVersion");
     auto Ts   = unpack.cast <plist::Array> ("targets");
@@ -153,6 +154,20 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
                 }
                 _projectReferences.push_back(projectReference);
             }
+        }
+    }
+
+    if (Pkgs != nullptr) {
+        for (size_t n = 0; n < Pkgs->count(); n++) {
+            auto ID = Pkgs->value <plist::String> (n);
+            if (ID == nullptr) {
+                continue;
+            }
+            PackageReference packageReference;
+            if (!packageReference.parse(context, ID->value())) {
+                return false;
+            }
+            _packageReferences.push_back(packageReference);
         }
     }
 
@@ -357,6 +372,60 @@ parse(Context &context, plist::Dictionary const *dict)
         _projectReference = context.parseObject(context.fileReferences, PRID, PR);
         if (_projectReference == nullptr) {
             return false;
+        }
+    }
+
+    return true;
+}
+
+Project::PackageReference::
+PackageReference() :
+    _kind(Kind::Unknown)
+{
+}
+
+bool Project::PackageReference::
+parse(Context &context, std::string const &identifier)
+{
+    _blueprintIdentifier = identifier;
+
+    plist::Dictionary const *dict = context.objects->value <plist::Dictionary> (identifier);
+    if (dict == nullptr) {
+        return true;
+    }
+
+    auto isa = dict->value <plist::String> ("isa");
+    std::string const isaName = isa != nullptr ? isa->value() : "";
+
+    if (isaName == ISA::XCLocalSwiftPackageReference) {
+        _kind = Kind::Local;
+        if (auto relativePath = dict->value <plist::String> ("relativePath")) {
+            _relativePath = relativePath->value();
+        }
+    } else if (isaName == ISA::XCRemoteSwiftPackageReference) {
+        _kind = Kind::Remote;
+        if (auto repositoryURL = dict->value <plist::String> ("repositoryURL")) {
+            _repositoryURL = repositoryURL->value();
+        }
+        if (auto requirement = dict->value <plist::Dictionary> ("requirement")) {
+            if (auto kind = requirement->value <plist::String> ("kind")) {
+                _requirementKind = kind->value();
+            }
+            if (auto value = requirement->value <plist::String> ("minimumVersion")) {
+                _minimumVersion = value->value();
+            }
+            if (auto value = requirement->value <plist::String> ("maximumVersion")) {
+                _maximumVersion = value->value();
+            }
+            if (auto value = requirement->value <plist::String> ("exactVersion")) {
+                _exactVersion = value->value();
+            }
+            if (auto value = requirement->value <plist::String> ("branch")) {
+                _branch = value->value();
+            }
+            if (auto value = requirement->value <plist::String> ("revision")) {
+                _revision = value->value();
+            }
         }
     }
 

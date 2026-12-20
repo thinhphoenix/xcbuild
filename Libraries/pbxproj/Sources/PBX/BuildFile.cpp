@@ -47,12 +47,14 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     std::string GID;
     std::string VaGID;
     std::string VrGID;
+    std::string SPRID;
 
     auto FR  = context.indirect <FileReference> (&unpack, "fileRef", &FRID);
     auto RP  = context.indirect <ReferenceProxy> (&unpack, "fileRef", &RPID);
     auto G   = context.indirect <Group> (&unpack, "fileRef", &GID);
     auto VaG = context.indirect <VariantGroup> (&unpack, "fileRef", &VaGID);
     auto VrG = context.indirect <XC::VersionGroup> (&unpack, "fileRef", &VrGID);
+    auto SPR = context.indirect <SwiftPackageProductDependency> (&unpack, "productRef", &SPRID);
     auto S   = unpack.cast <plist::Dictionary> ("settings");
 
     if (!unpack.complete(check)) {
@@ -74,6 +76,11 @@ parse(Context &context, plist::Dictionary const *dict, std::unordered_set<std::s
     } else if (VrG != nullptr) {
         XC::VersionGroup::shared_ptr versionGroup = context.parseObject(context.versionGroups, VrGID, VrG);
         _fileRef = std::static_pointer_cast <GroupItem> (versionGroup);
+    } else if (SPR != nullptr) {
+        _productRef = context.parseObject(context.swiftPackageProductDependencies, SPRID, SPR);
+        if (!_productRef) {
+            return false;
+        }
     }
 
     if (S != nullptr) {

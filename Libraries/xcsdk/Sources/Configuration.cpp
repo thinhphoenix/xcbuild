@@ -15,6 +15,8 @@
 #include <process/Context.h>
 #include <process/User.h>
 
+#include <cstdlib>
+
 using xcsdk::Configuration;
 using libutil::Filesystem;
 
@@ -31,10 +33,24 @@ std::vector<std::string> Configuration::
 DefaultPaths(process::User const *user, process::Context const *processContext)
 {
     std::vector<std::string> defaultPaths;
-    if (ext::optional<std::string> environmentPath = processContext->environmentVariable("XCSDK_CONFIGURATION_PATH")) {
+    ext::optional<std::string> environmentPath;
+    if (processContext != nullptr) {
+        environmentPath = processContext->environmentVariable("XCSDK_CONFIGURATION_PATH");
+    } else if (char const *path = getenv("XCSDK_CONFIGURATION_PATH")) {
+        environmentPath = std::string(path);
+    }
+    if (environmentPath) {
         defaultPaths.push_back(*environmentPath);
     } else {
-        ext::optional<std::string> homePath = user->userHomeDirectory();
+        ext::optional<std::string> homePath;
+        if (user != nullptr) {
+            homePath = user->userHomeDirectory();
+        }
+        if (!homePath) {
+            if (char const *home = getenv("HOME")) {
+                homePath = std::string(home);
+            }
+        }
         if (homePath) {
             defaultPaths.push_back(*homePath + "/.xcsdk/xcsdk_configuration.plist");
         }

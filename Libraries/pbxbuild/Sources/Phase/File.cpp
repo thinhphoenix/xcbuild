@@ -35,7 +35,13 @@ ResolveBuildFiles(Filesystem const *filesystem, Phase::Environment const &phaseE
 
     for (pbxproj::PBX::BuildFile::shared_ptr const &buildFile : buildFiles) {
         if (buildFile->fileRef() == nullptr) {
-            fprintf(stderr, "warning: build phase input does not reference a file\n");
+            /*
+             * A Swift package product has no file reference: its module and
+             * library are provided by the package build settings instead.
+             */
+            if (buildFile->productRef() == nullptr) {
+                fprintf(stderr, "warning: build phase input does not reference a file\n");
+            }
             continue;
         }
 

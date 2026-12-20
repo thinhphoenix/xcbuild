@@ -21,6 +21,7 @@
 #include <pbxproj/PBX/LegacyTarget.h>
 #include <pbxproj/PBX/NativeTarget.h>
 #include <pbxproj/PBX/Project.h>
+#include <pbxproj/PBX/SwiftPackageProductDependency.h>
 #include <pbxproj/PBX/TargetDependency.h>
 #include <pbxproj/PBX/VariantGroup.h>
 

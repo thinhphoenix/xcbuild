@@ -40,6 +40,7 @@ class ContainerItemProxy;
 class TargetDependency;
 class BuildFile;
 class BuildRule;
+class SwiftPackageProductDependency;
 class HeadersBuildPhase;
 class SourcesBuildPhase;
 class ResourcesBuildPhase;
@@ -86,6 +87,7 @@ public:
     std::unordered_map <std::string, std::shared_ptr <PBX::ContainerItemProxy>>    containerItemProxies;
     std::unordered_map <std::string, std::shared_ptr <PBX::BuildFile>>             buildFiles;
     std::unordered_map <std::string, std::shared_ptr <PBX::BuildRule>>             buildRules;
+    std::unordered_map <std::string, std::shared_ptr <PBX::SwiftPackageProductDependency>> swiftPackageProductDependencies;
     std::unordered_map <std::string, std::shared_ptr <PBX::HeadersBuildPhase>>     headersBuildPhases;
     std::unordered_map <std::string, std::shared_ptr <PBX::SourcesBuildPhase>>     sourcesBuildPhases;
     std::unordered_map <std::string, std::shared_ptr <PBX::ResourcesBuildPhase>>   resourcesBuildPhases;
@@ -118,6 +120,7 @@ public:
         containerItemProxies.clear();
         buildFiles.clear();
         buildRules.clear();
+        swiftPackageProductDependencies.clear();
         headersBuildPhases.clear();
         sourcesBuildPhases.clear();
         resourcesBuildPhases.clear();

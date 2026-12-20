@@ -12,6 +12,7 @@
 #include <pbxproj/XC/ConfigurationList.h>
 #include <pbxproj/PBX/BuildRule.h>
 #include <pbxproj/PBX/BuildPhase.h>
+#include <pbxproj/PBX/SwiftPackageProductDependency.h>
 #include <pbxproj/PBX/TargetDependency.h>
 
 namespace pbxproj { namespace PBX {
@@ -42,6 +43,7 @@ private:
     XC::ConfigurationList::shared_ptr _buildConfigurationList;
     PBX::BuildPhase::vector           _buildPhases;
     PBX::TargetDependency::vector     _dependencies;
+    SwiftPackageProductDependency::vector _packageProductDependencies;
 
 protected:
     Target(std::string const &isa, Type type);
@@ -73,6 +75,9 @@ public:
 public:
     inline TargetDependency::vector const &dependencies() const
     { return _dependencies; }
+
+    inline SwiftPackageProductDependency::vector const &packageProductDependencies() const
+    { return _packageProductDependencies; }
 
 public:
     pbxsetting::Level settings(void) const;

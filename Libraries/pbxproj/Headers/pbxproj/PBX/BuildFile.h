@@ -10,6 +10,7 @@
 #define __pbxproj_PBX_BuildFile_h
 
 #include <pbxproj/PBX/GroupItem.h>
+#include <pbxproj/PBX/SwiftPackageProductDependency.h>
 
 namespace pbxproj { namespace PBX {
 
@@ -20,6 +21,7 @@ public:
 
 private:
     GroupItem::shared_ptr       _fileRef;
+    SwiftPackageProductDependency::shared_ptr _productRef;
     std::vector<std::string>    _compilerFlags;
     std::vector<std::string>    _attributes;
 
@@ -30,6 +32,9 @@ public:
 public:
     inline GroupItem::shared_ptr const &fileRef() const
     { return _fileRef; }
+
+    inline SwiftPackageProductDependency::shared_ptr const &productRef() const
+    { return _productRef; }
 
 public:
     inline std::vector<std::string> const &compilerFlags() const

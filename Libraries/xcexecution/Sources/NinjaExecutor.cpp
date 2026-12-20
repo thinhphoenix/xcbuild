@@ -899,6 +899,9 @@ buildAuxiliaryFile(
     std::vector<ninja::Value> inputs;
     std::vector<ninja::Value> outputs = { ninja::Value::String(auxiliaryFile.path()) };
     std::vector<ninja::Value> orderDependencies = { ninja::Value::String(after) };
+    for (std::string const &orderDependency : auxiliaryFile.orderDependencies()) {
+        orderDependencies.push_back(ninja::Value::String(orderDependency));
+    }
 
     /*
      * Build up the command to create the auxiliary file.

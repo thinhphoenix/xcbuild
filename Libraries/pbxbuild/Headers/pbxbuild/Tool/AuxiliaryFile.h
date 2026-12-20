@@ -61,9 +61,10 @@ private:
     std::string        _path;
     std::vector<Chunk> _chunks;
     bool               _executable;
+    std::vector<std::string> _orderDependencies;
 
 public:
-    AuxiliaryFile(std::string const &path, std::vector<Chunk> const &chunks, bool executable = false);
+    AuxiliaryFile(std::string const &path, std::vector<Chunk> const &chunks, bool executable = false, std::vector<std::string> const &orderDependencies = {});
 
 public:
     std::string const &path() const
@@ -72,10 +73,12 @@ public:
     { return _chunks; }
     bool executable() const
     { return _executable; }
+    std::vector<std::string> const &orderDependencies() const
+    { return _orderDependencies; }
 
 public:
     static AuxiliaryFile Data(std::string const &path, std::vector<uint8_t> const &data, bool executable = false);
-    static AuxiliaryFile File(std::string const &path, std::string const &file, bool executable = false);
+    static AuxiliaryFile File(std::string const &path, std::string const &file, bool executable = false, std::vector<std::string> const &orderDependencies = {});
 };
 
 }

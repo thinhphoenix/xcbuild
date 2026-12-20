@@ -31,10 +31,11 @@ File(std::string const &file)
 }
 
 Tool::AuxiliaryFile::
-AuxiliaryFile(std::string const &path, std::vector<Chunk> const &chunks, bool executable) :
+AuxiliaryFile(std::string const &path, std::vector<Chunk> const &chunks, bool executable, std::vector<std::string> const &orderDependencies) :
     _path      (path),
     _chunks    (chunks),
-    _executable(executable)
+    _executable(executable),
+    _orderDependencies(orderDependencies)
 {
 }
 
@@ -45,9 +46,9 @@ Data(std::string const &path, std::vector<uint8_t> const &data, bool executable)
 }
 
 Tool::AuxiliaryFile Tool::AuxiliaryFile::
-File(std::string const &path, std::string const &file, bool executable)
+File(std::string const &path, std::string const &file, bool executable, std::vector<std::string> const &orderDependencies)
 {
-    return Tool::AuxiliaryFile(path, { Chunk::File(file) }, executable);
+    return Tool::AuxiliaryFile(path, { Chunk::File(file) }, executable, orderDependencies);
 }
 
 

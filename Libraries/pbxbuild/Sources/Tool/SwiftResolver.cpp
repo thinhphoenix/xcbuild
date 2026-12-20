@@ -347,20 +347,6 @@ AppendUnderlyingModule(
     auto unextendedModuleMapFile = Tool::AuxiliaryFile(unextendedModuleMapPath, unextendedChunks);
     auxiliaryFiles->push_back(unextendedModuleMapFile);
 
-    /*
-     * The importer also finds the intermediate module map by search
-     * (`-I<TARGET_TEMP_DIR>` below), where the `framework module` form
-     * cannot resolve its umbrella outside a `.framework` layout. Place the
-     * plain-module form in DerivedSources instead (earlier in the search
-     * order), leaving the intermediate and installed module maps untouched
-     * so framework consumers still see the `framework module` form.
-     */
-    if (strippedFrameworkKeyword) {
-        auto derivedData = std::vector<uint8_t>(moduleMapContents.begin(), moduleMapContents.end());
-        auto derivedChunk = Tool::AuxiliaryFile::Chunk::Data(derivedData);
-        std::string derivedModuleMapPath = environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/module.modulemap";
-        auxiliaryFiles->push_back(Tool::AuxiliaryFile(derivedModuleMapPath, { derivedChunk }));
-    }
 
     /*
      * Create a VFS overlay to load the above module map. This replaces the module map in the product,
@@ -521,10 +507,20 @@ AppendUnderlyingModule(
                 }
             }
 
+            /*
+             * UMBRELLA_ORDER_DEP: the umbrella header is installed by the
+             * Headers phase during the build, so the auxiliary copies must
+             * run after it (the path is an output in the Ninja graph).
+             */
+            std::string productHeadersDirectory = environment.resolve("PUBLIC_HEADERS_FOLDER_PATH");
+            std::string productUmbrellaPath = (!productHeadersDirectory.empty())
+                ? targetBuildDirectory + "/" + productHeadersDirectory + "/" + umbrellaHeaderName
+                : targetBuildDirectory + "/" + umbrellaHeaderName;
+
             if (!foundUmbrella.empty()) {
                 std::string umbrellaPath = environment.resolve("TARGET_TEMP_DIR") + "/" + umbrellaHeaderName;
-                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(umbrellaPath, foundUmbrella));
-                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/" + umbrellaHeaderName, foundUmbrella));
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(umbrellaPath, foundUmbrella, false, { productUmbrellaPath }));
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/" + umbrellaHeaderName, foundUmbrella, false, { productUmbrellaPath }));
 
                 /*
                  * The importer also loads the module map through the VFS
@@ -549,10 +545,24 @@ AppendUnderlyingModule(
                     auxiliaryFiles->push_back(Tool::AuxiliaryFile(finalUmbrellaPath, {
                         Tool::AuxiliaryFile::Chunk::File(foundUmbrella),
                         Tool::AuxiliaryFile::Chunk::Data(std::vector<uint8_t>(include.begin(), include.end())),
-                    }));
+                    }, false, { productUmbrellaPath }));
                 }
             } else {
                 fprintf(stderr, "warning: umbrella header '%s' for underlying module '%s' not found near module map\n", umbrellaHeaderName.c_str(), moduleName.c_str());
+            }
+
+            /*
+             * The importer also finds the intermediate module map by search
+             * (`-I<TARGET_TEMP_DIR>` below), where the `framework module` form
+             * cannot resolve its umbrella outside a `.framework` layout. Place
+             * the plain-module form in DerivedSources instead (earlier in the
+             * search order), leaving the intermediate and installed module
+             * maps untouched so framework consumers still see the
+             * `framework module` form.
+             */
+            if (strippedFrameworkKeyword) {
+                auto derivedData = std::vector<uint8_t>(moduleMapContents.begin(), moduleMapContents.end());
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile(environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/module.modulemap", { Tool::AuxiliaryFile::Chunk::Data(derivedData) }));
             }
         }
     }

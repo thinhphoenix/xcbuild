@@ -197,8 +197,15 @@ AddOptionArgsArguments(std::vector<std::string> *arguments, pbxsetting::Environm
         if (auto args = argsValues->value <plist::Array> (value)) {
             std::vector<pbxsetting::Value> argsValues = ArgumentValuesFromArray(args);
             AddOptionArgumentValues(arguments, environment, workingDirectory, argsValues, option);
+        } else if (auto arg = argsValues->value <plist::String> (value)) {
+            /* Single-argument mapping: `"value" = "-flag";` */
+            std::vector<pbxsetting::Value> argsValues = { pbxsetting::Value::Parse(arg->value()) };
+            AddOptionArgumentValues(arguments, environment, workingDirectory, argsValues, option);
         } else if (auto args = argsValues->value <plist::Array> ("<<otherwise>>")) {
             std::vector<pbxsetting::Value> argsValues = ArgumentValuesFromArray(args);
+            AddOptionArgumentValues(arguments, environment, workingDirectory, argsValues, option);
+        } else if (auto arg = argsValues->value <plist::String> ("<<otherwise>>")) {
+            std::vector<pbxsetting::Value> argsValues = { pbxsetting::Value::Parse(arg->value()) };
             AddOptionArgumentValues(arguments, environment, workingDirectory, argsValues, option);
         }
     }

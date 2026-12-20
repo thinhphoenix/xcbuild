@@ -128,6 +128,91 @@
             Type = Boolean;
             CommandLineFlag = "-g";
         },
-        /* TODO: Complete. */
+        {
+            Name = "SWIFT_ACTIVE_COMPILATION_CONDITIONS";
+            Type = StringList;
+            DefaultValue = "";
+            CommandLinePrefixFlag = "-D";
+        },
+        {
+            Name = "ENABLE_TESTABILITY";
+            Type = Boolean;
+            DefaultValue = NO;
+            CommandLineFlag = "-enable-testing";
+        },
+        {
+            Name = "SWIFT_TREAT_WARNINGS_AS_ERRORS";
+            Type = Boolean;
+            DefaultValue = NO;
+            CommandLineFlag = "-warnings-as-errors";
+        },
+        {
+            Name = "GCC_TREAT_WARNINGS_AS_ERRORS";
+            Type = Boolean;
+            DefaultValue = NO;
+            CommandLineFlag = "-warnings-as-errors";
+        },
+        {
+            Name = "SWIFT_SUPPRESS_WARNINGS";
+            Type = Boolean;
+            DefaultValue = NO;
+            CommandLineFlag = "-suppress-warnings";
+        },
+        {
+            Name = "SWIFT_ENFORCE_EXCLUSIVE_ACCESS";
+            Type = Enumeration;
+            Values = (
+                "none",
+                "runtime",
+                "full",
+                "compile-time",
+                "on",
+                "off",
+            );
+            DefaultValue = "runtime";
+            CommandLineArgs = (
+                "-enforce-exclusivity=$(value)",
+            );
+        },
+        {
+            Name = "SWIFT_SANITIZE";
+            Type = String;
+            DefaultValue = "";
+            CommandLinePrefixFlag = "-sanitize=";
+        },
+        {
+            Name = "SWIFT_COMPILATION_MODE";
+            Type = Enumeration;
+            Values = (
+                "incremental",
+                "batch",
+                "wholemodule",
+                "singlefile",
+            );
+            DefaultValue = "incremental";
+            CommandLineArgs = {
+                "incremental" = "-enable-batch-mode";
+                "batch" = "-enable-batch-mode";
+                "wholemodule" = "-whole-module-optimization";
+                "singlefile" = "";
+                "<<otherwise>>" = "";
+            };
+        },
+        {
+            Name = "DEBUG_INFORMATION_FORMAT";
+            Type = Enumeration;
+            Values = (
+                "dwarf",
+                "dwarf-with-dsym",
+                "stabs",
+            );
+            DefaultValue = "dwarf";
+            CommandLineArgs = {
+                "dwarf" = "-g";
+                "dwarf-with-dsym" = "-g";
+                "stabs" = "-g";
+                "<<otherwise>>" = "";
+            };
+        },
     );
 }

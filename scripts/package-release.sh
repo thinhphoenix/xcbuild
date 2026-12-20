@@ -23,6 +23,7 @@ BUILD_DIR=$REPO/build
 SHIM_BIN=$REPO/tools/toolchain-shim/target/release/toolchain-shim
 SDK_EXTRACT_BIN=$REPO/tools/sdk-extract/target/release/sdk-extract
 MACRO_PLUGINS=""
+FLUTTER_AOT=""
 STAGE=""
 TARBALL=""
 
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do
     --shim-bin) SHIM_BIN=$2; shift 2 ;;
     --sdk-extract-bin) SDK_EXTRACT_BIN=$2; shift 2 ;;
     --macro-plugins) MACRO_PLUGINS=$2; shift 2 ;;
+    --flutter-aot) FLUTTER_AOT=$2; shift 2 ;;
     --repo) REPO=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -96,6 +98,15 @@ cp "$REPO/LICENSE" "$STAGE/share/xcbuild/" 2>/dev/null || true
 if [ -n "$MACRO_PLUGINS" ]; then
   [ -d "$MACRO_PLUGINS" ] || { echo "warning: --macro-plugins $MACRO_PLUGINS not a directory" >&2; }
   cp -a "$MACRO_PLUGINS" "$STAGE/macro-plugins" 2>/dev/null || true
+fi
+
+# Linux-host gen_snapshot for Flutter AOT (installed with
+# scripts/install-flutter-aot.sh). Layout: <dir>/{gen_snapshot-profile,
+# gen_snapshot-release}.
+if [ -n "$FLUTTER_AOT" ]; then
+  [ -d "$FLUTTER_AOT" ] || { echo "warning: --flutter-aot $FLUTTER_AOT not a directory" >&2; }
+  mkdir -p "$STAGE/share/xcbuild/flutter-aot/linux-arm64"
+  cp -a "$FLUTTER_AOT"/. "$STAGE/share/xcbuild/flutter-aot/linux-arm64/" 2>/dev/null || true
 fi
 
 echo "staged install tree at $STAGE"

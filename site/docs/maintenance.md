@@ -32,9 +32,13 @@ description: "Known limitations of building iOS apps on Linux without a Mac, pin
   Package plugins/macros, executable products and package resource
   bundles are not supported. Flutter's template still disables SPM in
   favor of CocoaPods for the pinned fixture.
-- **Flutter is Debug-only.** Profile/Release AOT snapshots need
-  `gen_snapshot_arm64`, a Mach-O binary that cannot run on Linux.
-  Debug builds (kernel snapshot via the Dart frontend server) work.
+- **Flutter is Debug-only by default.** Profile/Release AOT snapshots
+  need an arm64 `gen_snapshot` that runs on Linux, and the Flutter SDK
+  ships a Mach-O one. When a release includes the Linux-host build
+  (`share/xcbuild/flutter-aot/linux-arm64/`), `scripts/install-flutter-aot.sh`
+  wraps the SDK artifacts so gen_snapshot runs under `qemu-aarch64`;
+  `--restore` undoes it. Debug builds (kernel snapshot via the Dart
+  frontend server) always work.
 - **Hermes bundling needs the Linux hermesc**: pass
   `HERMES_CLI_PATH=<ws>/node_modules/hermes-compiler/hermesc/linux64-bin/hermesc`
   as a build-setting override (RN's script prefers the macOS binary).

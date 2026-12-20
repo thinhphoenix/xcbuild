@@ -1,6 +1,6 @@
 # Phase 9: Hardening + Docs
 
-Progress: █████████████░ 93% (44/47)
+Progress: █████████████░ 94% (45/48)
 
 Goal: Xcode-compatible equivalence proven by the acceptance matrix, reproducible from a clean WSL setup. Out of scope (locked): VS Code extension, App Store Connect tooling, MCP servers, on-device debugging, simulator run/test.
 
@@ -388,6 +388,12 @@ below is honest about what is verified vs still open; the overall
 - [ ] Widen SPM driver narrowness: multiple Swift targets, static
   Swift library products, external/binary package dependencies
   (currently rejected loudly).
-- [ ] Complete the Swift compiler spec beyond `OTHER_SWIFT_FLAGS` and
-  C++ interop (remaining stub options in
-  `com.apple.xcode.tools.swift.compiler.xcspec`).
+- [x] Complete the Swift compiler spec beyond `OTHER_SWIFT_FLAGS` and
+  C++ interop: mapped `SWIFT_ACTIVE_COMPILATION_CONDITIONS`, `ENABLE_TESTABILITY`,
+  `SWIFT_TREAT_WARNINGS_AS_ERRORS`, `GCC_TREAT_WARNINGS_AS_ERRORS`,
+  `SWIFT_SUPPRESS_WARNINGS`, `SWIFT_ENFORCE_EXCLUSIVE_ACCESS`,
+  `SWIFT_SANITIZE`, `SWIFT_COMPILATION_MODE` and `DEBUG_INFORMATION_FORMAT`,
+  and taught `CommandLineArgs` dictionary mappings to accept single strings
+  (`"value" = "-flag"`), which `SWIFT_OPTIMIZATION_LEVEL` also needs.
+  Verified: `-generate` with overrides emits `-DFOO -DBAR -enable-testing
+  -warnings-as-errors -suppress-warnings -enable-batch-mode -g`.

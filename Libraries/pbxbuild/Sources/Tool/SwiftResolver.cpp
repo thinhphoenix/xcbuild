@@ -460,23 +460,27 @@ AppendUnderlyingModule(
             }
             std::string intermediateDir = FSUtil::GetDirectoryName(moduleMap->intermediatePath());
             candidateDirs.push_back(intermediateDir);
+            /*
+             * Earlier phases may already have resolved the umbrella header as
+             * an input (the Headers phase copies it into the product later in
+             * the build). Its source path exists now, so copy from there.
+             * Never use the product copies as sources: they are produced by
+             * invocations ordered after the auxiliary files written here.
+             */
+            for (Tool::Invocation const &invocation : toolContext->invocations()) {
+                for (std::string const &invocationInput : invocation.inputs()) {
+                    if (FSUtil::GetBaseName(invocationInput) == umbrellaHeaderName) {
+                        std::string directory = FSUtil::GetDirectoryName(invocationInput);
+                        if (std::find(candidateDirs.begin(), candidateDirs.end(), directory) == candidateDirs.end()) {
+                            candidateDirs.push_back(directory);
+                        }
+                    }
+                }
+            }
             for (std::string const &dir : pbxsetting::Type::ParseList(environment.resolve("HEADER_SEARCH_PATHS"))) {
                 candidateDirs.push_back(dir);
             }
-            /*
-             * The Headers phase installs public/private headers into the
-             * product (framework `Headers/`, or next to a static library's
-             * modulemap), which HEADER_SEARCH_PATHS does not cover on its
-             * own. Look there too (e.g. Capacitor.framework/Headers).
-             */
             std::string targetBuildDirectory = environment.resolve("TARGET_BUILD_DIR");
-            for (char const *variable : { "PUBLIC_HEADERS_FOLDER_PATH", "PRIVATE_HEADERS_FOLDER_PATH" }) {
-                std::string subdirectory = environment.resolve(variable);
-                if (!subdirectory.empty()) {
-                    candidateDirs.push_back(targetBuildDirectory + "/" + subdirectory);
-                }
-            }
-            candidateDirs.push_back(targetBuildDirectory + "/" + moduleName);
             /*
              * Source directories of this target's own inputs: the umbrella
              * header usually sits beside the Swift sources (e.g.
@@ -489,7 +493,8 @@ AppendUnderlyingModule(
                     candidateDirs.push_back(directory);
                 }
             }
-
+            std::string umbrellaPath = environment.resolve("TARGET_TEMP_DIR") + "/" + umbrellaHeaderName;
+            std::string derivedUmbrellaPath = environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/" + umbrellaHeaderName;
             std::string foundUmbrella;
             for (std::string const &dir : candidateDirs) {
                 std::vector<std::string> candidates = {
@@ -507,20 +512,14 @@ AppendUnderlyingModule(
                 }
             }
 
-            /*
-             * UMBRELLA_ORDER_DEP: the umbrella header is installed by the
-             * Headers phase during the build, so the auxiliary copies must
-             * run after it (the path is an output in the Ninja graph).
-             */
-            std::string productHeadersDirectory = environment.resolve("PUBLIC_HEADERS_FOLDER_PATH");
-            std::string productUmbrellaPath = (!productHeadersDirectory.empty())
-                ? targetBuildDirectory + "/" + productHeadersDirectory + "/" + umbrellaHeaderName
-                : targetBuildDirectory + "/" + umbrellaHeaderName;
+            /* A stale copy from an earlier build is not a source. */
+            if (foundUmbrella == umbrellaPath || foundUmbrella == derivedUmbrellaPath) {
+                foundUmbrella.clear();
+            }
 
             if (!foundUmbrella.empty()) {
-                std::string umbrellaPath = environment.resolve("TARGET_TEMP_DIR") + "/" + umbrellaHeaderName;
-                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(umbrellaPath, foundUmbrella, false, { productUmbrellaPath }));
-                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(environment.resolve("TARGET_TEMP_DIR") + "/DerivedSources/" + umbrellaHeaderName, foundUmbrella, false, { productUmbrellaPath }));
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(umbrellaPath, foundUmbrella));
+                auxiliaryFiles->push_back(Tool::AuxiliaryFile::File(derivedUmbrellaPath, foundUmbrella));
 
                 /*
                  * The importer also loads the module map through the VFS
@@ -545,7 +544,7 @@ AppendUnderlyingModule(
                     auxiliaryFiles->push_back(Tool::AuxiliaryFile(finalUmbrellaPath, {
                         Tool::AuxiliaryFile::Chunk::File(foundUmbrella),
                         Tool::AuxiliaryFile::Chunk::Data(std::vector<uint8_t>(include.begin(), include.end())),
-                    }, false, { productUmbrellaPath }));
+                    }));
                 }
             } else {
                 fprintf(stderr, "warning: umbrella header '%s' for underlying module '%s' not found near module map\n", umbrellaHeaderName.c_str(), moduleName.c_str());

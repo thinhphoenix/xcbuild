@@ -2135,6 +2135,8 @@ fn clang_mode(name: &str, argv: &[String]) -> ! {
     // Xcode's clang for Apple SDK headers (e.g. std::underlying_type in
     // Yoga headers); demote to match Xcode's effective behavior.
     out.push("-Wno-module-import-context".to_string());
+    // ...but -Werror in pod settings turns that unknown option into an error.
+    out.push("-Wno-unknown-warning-option".to_string());
     // The Xcode 27 SDK marks its libc headers with the bounds-safety macros
     // (`__ptrcheck_abi_assume_single()` in copyfile.h/removefile.h), which
     // clang 21 does not provide; define them to nothing exactly like the SDK's
@@ -4021,6 +4023,8 @@ fn swift_mode(argv: &[String]) -> ! {
     // clang_mode): forwarded via -Xcc.
     out.push("-Xcc".to_string());
     out.push("-Wno-module-import-context".to_string());
+    out.push("-Xcc".to_string());
+    out.push("-Wno-unknown-warning-option".to_string());
     // Bounds-safety macros of the Xcode 27 SDK libc headers (see
     // POINTER_CHECK_DEFINES): the Swift importer parses the same headers.
     for define in POINTER_CHECK_DEFINES {

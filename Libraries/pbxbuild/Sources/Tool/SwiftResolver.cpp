@@ -23,6 +23,7 @@
 #include <libutil/FSUtil.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace Tool = pbxbuild::Tool;
 using libutil::Filesystem;
@@ -614,15 +615,22 @@ resolve(
     /* Compile object files. */
     arguments.push_back("-c");
 
+    /*
+     * Determine the compilation mode. Whole-module compilation emits a single
+     * object and dependency file for the entire module instead of per-file
+     * outputs, so it must be modeled differently below.
+     */
+    char const *wholeModuleEnv = getenv("XCBUILD_SWIFT_WHOLE_MODULE");
+    bool wholeModuleOptimization =
+        pbxsetting::Type::ParseBoolean(environment.resolve("SWIFT_WHOLE_MODULE_OPTIMIZATION")) ||
+        environment.resolve("SWIFT_OPTIMIZATION_LEVEL") == "-Owholemodule" ||
+        environment.resolve("SWIFT_COMPILATION_MODE") == "wholemodule" ||
+        (wholeModuleEnv != nullptr && std::string(wholeModuleEnv) == "all");
+
     /* Enable parallelization. */
-    bool wholeModuleOptimization = (pbxsetting::Type::ParseBoolean(environment.resolve("SWIFT_WHOLE_MODULE_OPTIMIZATION")) || environment.resolve("SWIFT_OPTIMIZATION_LEVEL") == "-Owholemodule");
-    if (!wholeModuleOptimization || !pbxsetting::Type::ParseBoolean(environment.resolve("SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION"))) {
+    if (!wholeModuleOptimization) {
         // TODO(grp): Get the number of parallel build tasks here.
         arguments.push_back("-j8");
-    } else {
-        // TODO(grp): Get the number of parallel build tasks here.
-        arguments.push_back("-num-threads");
-        arguments.push_back("8");
     }
 
     /*
@@ -631,7 +639,39 @@ resolve(
     std::string moduleName = environment.resolve("SWIFT_MODULE_NAME");
     std::string modulePath = outputDirectory + "/" + moduleName + ".swiftmodule";
     bool includeBitcode = pbxsetting::Type::ParseBoolean(environment.resolve("ENABLE_BITCODE"));
-    AppendOutputs(&arguments, &outputs, &dependencyInfo, &auxiliaryFiles, outputDirectory, moduleName, modulePath, inputs, includeBitcode);
+    if (wholeModuleOptimization) {
+        /*
+         * Whole-module mode ignores the per-file output map: the compiler
+         * emits one object and one dependency file for the module. Name the
+         * object explicitly so it lands in the intermediates directory
+         * instead of the working directory.
+         */
+        std::string object = outputDirectory + "/" + moduleName + ".o";
+        std::string dependencies = outputDirectory + "/" + moduleName + ".d";
+
+        for (Tool::Input const &input : inputs) {
+            arguments.push_back(input.path());
+        }
+        arguments.push_back("-o");
+        arguments.push_back(object);
+
+        arguments.push_back("-parseable-output");
+        arguments.push_back("-serialize-diagnostics");
+        arguments.push_back("-emit-dependencies");
+
+        arguments.push_back("-emit-module");
+        arguments.push_back("-emit-module-path");
+        arguments.push_back(modulePath);
+
+        outputs.push_back(object);
+        outputs.push_back(dependencies);
+        outputs.push_back(modulePath);
+        outputs.push_back(SwiftDocPath(moduleName, modulePath));
+
+        dependencyInfo.push_back(Tool::Invocation::DependencyInfo(dependency::DependencyInfoFormat::Makefile, dependencies));
+    } else {
+        AppendOutputs(&arguments, &outputs, &dependencyInfo, &auxiliaryFiles, outputDirectory, moduleName, modulePath, inputs, includeBitcode);
+    }
 
     /*
      * Add flags for interacting with Objective-C code.
@@ -653,6 +693,18 @@ resolve(
     /* Append target-specific Swift and C++ interop flags. */
     AppendOtherSwiftFlags(&arguments, environment);
     AppendCxxInteropFlags(&arguments, environment, inputs, toolContext->workingDirectory());
+
+    /*
+     * Normalize the compilation mode flags after all user flags are in:
+     * batch and whole-module are mutually exclusive, and the whole-module
+     * object layout above requires the driver to actually run in that mode.
+     */
+    if (wholeModuleOptimization) {
+        arguments.erase(std::remove(arguments.begin(), arguments.end(), "-enable-batch-mode"), arguments.end());
+        if (std::find(arguments.begin(), arguments.end(), "-whole-module-optimization") == arguments.end()) {
+            arguments.push_back("-whole-module-optimization");
+        }
+    }
 
     /* Compiler working directory. */
     arguments.push_back("-Xcc");

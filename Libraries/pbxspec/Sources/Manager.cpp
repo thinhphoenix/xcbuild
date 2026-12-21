@@ -583,6 +583,8 @@ DeveloperBuildRules(std::string const &developerRoot)
     return {
         developerRoot + "/../PlugIns/Xcode3Core.ideplugin/Contents/Frameworks/DevToolsCore.framework/Resources/BuiltInBuildRules.plist",
         developerRoot + "/Library/Xcode/Specifications/BuiltInBuildRules.plist",
+        /* Extracted SDK layout: the plist sits under BuildRules. */
+        developerRoot + "/Library/Xcode/Specifications/BuildRules/BuiltInBuildRules.plist",
     };
 }
 

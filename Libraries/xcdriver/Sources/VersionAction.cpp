@@ -26,6 +26,12 @@ using xcdriver::VersionAction;
 using xcdriver::Options;
 using libutil::Filesystem;
 
+/*
+ * xcbuild's own release version, printed after the Xcode-compatible lines.
+ * Keep in sync with the git tag and the Scoop manifest when cutting a release.
+ */
+static char const kXCBuildVersion[] = "0.5.2";
+
 VersionAction::
 VersionAction()
 {
@@ -78,8 +84,9 @@ Run(process::User const *user, process::Context const *processContext, Filesyste
         if (!xcodeVersion.empty()) {
             printf("Xcode %s\n", xcodeVersion.c_str());
             printf("Build version %s\n", buildVersion.empty() ? "1" : buildVersion.c_str());
+            printf("xcbuild %s\n", kXCBuildVersion);
         } else {
-            printf("xcbuild version 0.1\n");
+            printf("xcbuild %s\n", kXCBuildVersion);
             printf("Build version 1\n");
         }
     } else {

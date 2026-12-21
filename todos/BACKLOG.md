@@ -22,6 +22,8 @@ Windows path; the Scoop package is only a launcher.
 - **`actool`**: at least app icons (including iOS 18+ light/dark/tinted
   variants) and launch screens, so apps get real `Assets.car` entries instead
   of the empty placeholder. Full `.car` support is Apple-proprietary.
+  Reference for documented behaviour: xtool 2.0.0-beta.5 ships an emulated
+  actool - read its docs/behaviour, never copy its code or binaries.
 - **`ibtool`**: real `.storyboard`/`.xib` compilation is proprietary; consider
   a minimal valid placeholder instead of the current empty `.nib`.
 - **`codesign`**: fat/universal Mach-O support (currently thin 64-bit only).
@@ -30,6 +32,8 @@ Windows path; the Scoop package is only a launcher.
 
 - Package plugins and macros, executable products, and package resource
   bundles (the `pbxbuild::SwiftPackage` engine covers the rest).
+  Direction to study: xtool 2.0.0-beta.5 links libSwiftPM directly for full
+  package resolution (documented behaviour only, no code reuse).
 
 ## Performance
 
@@ -42,7 +46,9 @@ Windows path; the Scoop package is only a launcher.
   shim version, `ninja`/`ccache`/Linux `swiftc`, macro plugins, writable
   DerivedData, and fix/update what it can (useful for support and CI).
 - **Localization import/export** (`-exportLocalizations`/`-importLocalizations`)
-  are stubs in the driver.
+  are stubs in the driver. String catalogs (`.xcstrings`) are the modern
+  format; xtool 2.0.0-beta.5 emulates `xcstringstool` - documented behaviour
+  as a reference, no code reuse.
 
 ## More stacks
 

@@ -23,12 +23,21 @@
         "url": "https://github.com/thinhphoenix/xcbuild/archive/refs/tags/v$version.zip",
         "extract_dir": "xcbuild-$version"
     },
+    "post_install": [
+        "if ($env:XCBUILD_SKIP_WSL_INSTALL -eq '1') { Write-Host 'xcbuild: skipping WSL Linux-side install (XCBUILD_SKIP_WSL_INSTALL=1).'; return }",
+        "$distro = if ($env:XCBUILD_WSL_DISTRO) { $env:XCBUILD_WSL_DISTRO } else { 'Arch' }",
+        "if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { Write-Host \"xcbuild: WSL not found; install WSL, then run 'scoop update xcbuild --force'.\" -ForegroundColor Yellow; return }",
+        "& wsl.exe -d $distro -- true 2>$null",
+        "if ($LASTEXITCODE -ne 0) { Write-Host \"xcbuild: WSL distro '$distro' not found. Create it or set XCBUILD_WSL_DISTRO, then run 'scoop update xcbuild --force'.\" -ForegroundColor Yellow; return }",
+        "Write-Host \"xcbuild: installing/updating Linux side in WSL ($distro)...\"",
+        "$url = \"https://github.com/thinhphoenix/xcbuild/releases/download/v$version/xcbuild-linux-x86_64.tar.gz\"",
+        "$cmd = \"curl -fsSL https://xcbuild.chila.io.vn/install.sh | XCBUILD_TARBALL_URL='$url' bash\"",
+        "& wsl.exe -d $distro -- bash -lc $cmd",
+        "if ($LASTEXITCODE -ne 0) { Write-Host \"xcbuild: Linux-side install failed (exit $LASTEXITCODE). Re-run 'scoop update xcbuild --force' or run the installer inside WSL.\" -ForegroundColor Yellow } else { Write-Host 'xcbuild: Linux side ready in WSL.' -ForegroundColor Green }"
+    ],
     "notes": [
-        "One-time Linux-side install inside WSL (Arch):",
-        "  wsl -d Arch",
-        "  curl -fsSL https://xcbuild.chila.io.vn/install.sh | bash",
-        "Then set DEVELOPER_DIR to your shim devdir (see README),",
-        "and run `xcbuild` from PowerShell/cmd as usual.",
-        "Override the distro with XCBUILD_WSL_DISTRO."
+        "Scoop automatically installs/updates the Linux side inside WSL (Arch by default).",
+        "Set DEVELOPER_DIR to your shim devdir (see README), then run `xcbuild` from PowerShell/cmd.",
+        "Override the distro with XCBUILD_WSL_DISTRO; skip the automatic WSL install with XCBUILD_SKIP_WSL_INSTALL=1."
     ]
 }

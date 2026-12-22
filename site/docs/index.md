@@ -101,12 +101,13 @@ xcrun --show-sdk-path --sdk iphoneos
 
 ### Windows (Scoop + WSL)
 
-The Scoop package only installs a launcher; the real binaries live in WSL.
+The Scoop package installs the Windows launcher and, during its
+`post_install` step, automatically installs or updates the Linux side
+inside WSL (Arch by default). WSL itself and network access are still
+needed; extracting the Apple SDK later still uses your own Apple ID
+`.xip` (see below).
 
-**1. Install the Linux side first** — open your WSL distro (Arch) and run
-steps 1–4 above (the `curl | bash` one-liner, SDK extract, devdir assembly).
-
-**2. Install the Windows launcher** (PowerShell):
+**1. Install the Windows launcher** (PowerShell):
 
 ```powershell
 irm https://xcbuild.chila.io.vn/install.ps1 | iex
@@ -115,7 +116,13 @@ irm https://xcbuild.chila.io.vn/install.ps1 | iex
 If the docs site is unreachable, install the manifest directly:
 `scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`.
 
-**3. Point it at your shim devdir** — set it once in your PowerShell
+The matching release tarball is unpacked into `~/.local/xcbuild` in WSL
+automatically; no separate `curl` step is required. Set
+`XCBUILD_WSL_DISTRO=<name>` before installing if your distro is not
+named `Arch` (or set `XCBUILD_SKIP_WSL_INSTALL=1` to skip the automatic
+Linux install).
+
+**2. Point it at your shim devdir** — set it once in your PowerShell
 profile so every new terminal inherits it (the launcher forwards it into
 WSL):
 
@@ -123,7 +130,7 @@ WSL):
 $env:DEVELOPER_DIR = "/home/<your-wsl-user>/.local/xcbuild-devdir"
 ```
 
-**4. Verify** in a new PowerShell terminal:
+**3. Verify** in a new PowerShell terminal:
 
 ```powershell
 xcbuild -version        # expect: Xcode 27.3 / Build version 27C47
@@ -131,9 +138,9 @@ xcbuild -showsdks
 ```
 
 The launcher forwards `DEVELOPER_DIR` and the `XCBUILD_*` signing variables
-into WSL automatically. If your distro is not named `Arch`, set
-`XCBUILD_WSL_DISTRO=<name>` first. The manifest tracks `master.zip` (no
-pinned hash), so `scoop update xcbuild` always gets the latest commit.
+into WSL automatically. The manifest pins the latest release tag with
+`checkver`/`autoupdate`, so `scoop update xcbuild` updates both the
+launcher and the Linux install.
 
 > Extracted Apple SDKs are under Apple's Xcode license (personal/research
 > use). Never redistribute SDKs, `.xip` files, certificates, provisioning

@@ -33,13 +33,15 @@ irm https://xcbuild.chila.io.vn/install.ps1 | iex
 (or `scoop install https://raw.githubusercontent.com/thinhphoenix/xcbuild/master/scoop/xcbuild.json`
 if the docs site is unreachable)
 
-The scoop package is a launcher: `xcbuild` on Windows forwards into
-WSL (Arch) to the Linux install from the curl step above. Forwarded
-env vars: `DEVELOPER_DIR`, `XCBUILD_CODESIGN_*`,
-`XCBUILD_PROVISIONING_PROFILE`, `XCBUILD_*_PLACEHOLDER`; distro
-override via `XCBUILD_WSL_DISTRO`. The manifest pins the latest release
-tag with `checkver`/`autoupdate`, so `scoop update xcbuild` picks up new
-versions.
+The scoop package installs the launcher and runs the Linux installer
+inside WSL as its `post_install` step, so no manual `curl` step is
+needed. `xcbuild` on Windows then forwards into WSL (Arch by default) to
+`~/.local/xcbuild/bin/xcbuild`. Forwarded env vars: `DEVELOPER_DIR`,
+`XCBUILD_CODESIGN_*`, `XCBUILD_PROVISIONING_PROFILE`,
+`XCBUILD_*_PLACEHOLDER`; distro override via `XCBUILD_WSL_DISTRO`; skip
+the automatic Linux install with `XCBUILD_SKIP_WSL_INSTALL=1`. The
+manifest pins the latest release tag with `checkver`/`autoupdate`, so
+`scoop update xcbuild` updates both the launcher and the WSL install.
 
 The manual path below remains the reference for what the installer
 does.

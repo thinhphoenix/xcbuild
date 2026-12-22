@@ -121,9 +121,10 @@ automatically; no separate `curl` step is required. Set
 named `Arch` (or set `XCBUILD_SKIP_WSL_INSTALL=1` to skip the automatic
 Linux install).
 
-**2. Point it at your shim devdir** — set it once in your PowerShell
-profile so every new terminal inherits it (the launcher forwards it into
-WSL):
+**2. Point it at your shim devdir** — if you used the standard
+`~/.local/xcbuild-devdir` path, the launcher uses it automatically.
+For a custom path, set it once in your PowerShell profile so every new
+terminal inherits it (the launcher forwards it into WSL):
 
 ```powershell
 $env:DEVELOPER_DIR = "/home/<your-wsl-user>/.local/xcbuild-devdir"

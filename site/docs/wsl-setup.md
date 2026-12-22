@@ -36,7 +36,9 @@ if the docs site is unreachable)
 The scoop package installs the launcher and runs the Linux installer
 inside WSL as its `post_install` step, so no manual `curl` step is
 needed. `xcbuild` on Windows then forwards into WSL (Arch by default) to
-`~/.local/xcbuild/bin/xcbuild`. Forwarded env vars: `DEVELOPER_DIR`,
+`~/.local/xcbuild/bin/xcbuild`. If `DEVELOPER_DIR` is unset, the
+launchers use `~/.local/xcbuild-devdir` when it exists (set the variable
+for a custom devdir). Forwarded env vars: `DEVELOPER_DIR`,
 `XCBUILD_CODESIGN_*`, `XCBUILD_PROVISIONING_PROFILE`,
 `XCBUILD_*_PLACEHOLDER`; distro override via `XCBUILD_WSL_DISTRO`; skip
 the automatic Linux install with `XCBUILD_SKIP_WSL_INSTALL=1`. The

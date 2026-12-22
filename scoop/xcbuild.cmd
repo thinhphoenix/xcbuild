@@ -19,5 +19,5 @@ if errorlevel 1 (
   echo Set XCBUILD_WSL_DISTRO or install WSL, then rerun. 1>&2
   exit /b 1
 )
-wsl -d %XCBUILD_WSL_DISTRO% -- bash -lc "exec ~/.local/xcbuild/bin/xcbuild %*"
+wsl -d %XCBUILD_WSL_DISTRO% -- bash -lc "export DEVELOPER_DIR=\"\${DEVELOPER_DIR:-\$HOME/.local/xcbuild-devdir}\"; exec ~/.local/xcbuild/bin/xcbuild %*"
 exit /b %ERRORLEVEL%

@@ -481,6 +481,46 @@ fn assemble_devdir(sdk: &Path, devdir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Remember the assembled developer dir as the user's default developer
+/// root (`~/.xcsdk/xcode_select_link`), which `xcbuild`/`xcrun` consult
+/// when `DEVELOPER_DIR` is not set.
+fn remember_devdir(devdir: &Path) -> Result<PathBuf, String> {
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".to_string())?;
+    let dir = home.join(".xcsdk");
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let link = dir.join("xcode_select_link");
+    let target = if devdir.is_absolute() {
+        devdir.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| format!("current_dir: {e}"))?
+            .join(devdir)
+    };
+    let target = fs::canonicalize(&target).unwrap_or(target);
+    if fs::symlink_metadata(&link).is_ok() {
+        fs::remove_file(&link).map_err(|e| format!("remove {}: {e}", link.display()))?;
+    }
+    std::os::unix::fs::symlink(&target, &link)
+        .map_err(|e| format!("symlink {} -> {}: {e}", link.display(), target.display()))?;
+    Ok(link)
+}
+
+fn select_devdir(devdir: &Path) {
+    match remember_devdir(devdir) {
+        Ok(link) => println!(
+            "sdk-extract: selected developer dir: {} -> {}",
+            link.display(),
+            devdir.display()
+        ),
+        Err(e) => eprintln!(
+            "sdk-extract: warning: could not select developer dir ({e}); export DEVELOPER_DIR={}",
+            devdir.display()
+        ),
+    }
+}
+
 fn main() {
     let args = parse_args();
 
@@ -497,6 +537,7 @@ fn main() {
         if let Err(e) = assemble_devdir(&args.output, &devdir) {
             fail(e);
         }
+        select_devdir(&devdir);
         println!("sdk-extract: developer dir ready: {}", devdir.display());
         println!("export DEVELOPER_DIR={}", devdir.display());
         return;
@@ -637,6 +678,7 @@ fn main() {
             if let Err(e) = assemble_devdir(&args.output, &devdir) {
                 fail(e);
             }
+            select_devdir(&devdir);
             println!("sdk-extract: developer dir ready: {}", devdir.display());
             println!("export DEVELOPER_DIR={}", devdir.display());
         }

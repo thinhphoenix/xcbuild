@@ -76,6 +76,10 @@ for tool in xcbuild xcrun; do
 SELF=\$(readlink -f "\$0" 2>/dev/null || echo "\$0")
 DIR=\$(CDPATH= cd -- "\$(dirname -- "\$SELF")" && pwd)
 PREFIX=\$(dirname -- "\$DIR")
+if [ -z "\${DEVELOPER_DIR:-}" ] && [ -d "\$HOME/.local/xcbuild-devdir/Toolchains" ]; then
+  DEVELOPER_DIR="\$HOME/.local/xcbuild-devdir"
+  export DEVELOPER_DIR
+fi
 exec env LD_LIBRARY_PATH="\$PREFIX/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "\$PREFIX/libexec/$tool" "\$@"
 EOF
   chmod +x "$STAGE/bin/$tool"

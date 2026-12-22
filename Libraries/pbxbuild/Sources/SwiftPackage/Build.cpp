@@ -1011,6 +1011,7 @@ Run(BuildParameters const &parameters, process::User const *user, process::Conte
         std::string full = cmd + " > " + ShellQuote(logPath) + " 2>&1";
         fprintf(stderr, "[SPM] %s\n", label.c_str());
         if (RunShell(full) != 0) {
+            fprintf(stderr, "[SPM] failed command: %s\n", cmd.c_str());
             std::vector<uint8_t> bytes;
             if (filesystem->read(&bytes, logPath)) {
                 std::string text(bytes.begin(), bytes.end());
@@ -1111,7 +1112,12 @@ Run(BuildParameters const &parameters, process::User const *user, process::Conte
             AppendUnique(&builtTarget.headerSearchPaths, depTarget.headerSearchPaths);
             AppendUnique(&builtTarget.linkedLibraries, depTarget.linkedLibraries);
             AppendUnique(&builtTarget.linkedFrameworks, depTarget.linkedFrameworks);
-            AppendUnique(&builtTarget.linkerFlags, depTarget.linkerFlags);
+            /*
+             * Linker flags are token sequences (`-Xlinker -undefined
+             * -Xlinker dynamic_lookup`); deduplicating single tokens drops a
+             * repeated `-Xlinker` and corrupts the pair.
+             */
+            builtTarget.linkerFlags.insert(builtTarget.linkerFlags.end(), depTarget.linkerFlags.begin(), depTarget.linkerFlags.end());
         }
 
         if (target.type == "binary" || target.moduleType == "BinaryTarget") {
@@ -1421,7 +1427,8 @@ Run(BuildParameters const &parameters, process::User const *user, process::Conte
 
         AppendUnique(&builtTarget.linkedLibraries, target.linkedLibraries);
         AppendUnique(&builtTarget.linkedFrameworks, target.linkedFrameworks);
-        AppendUnique(&builtTarget.linkerFlags, target.linkerFlags);
+        /* Keep repeated tokens: linker flags are pairs like -Xlinker <arg>. */
+        builtTarget.linkerFlags.insert(builtTarget.linkerFlags.end(), target.linkerFlags.begin(), target.linkerFlags.end());
 
         built[key] = builtTarget;
         return true;
@@ -1463,7 +1470,8 @@ Run(BuildParameters const &parameters, process::User const *user, process::Conte
         AppendUnique(&aggregate.headerSearchPaths, builtTarget.headerSearchPaths);
         AppendUnique(&aggregate.linkedLibraries, builtTarget.linkedLibraries);
         AppendUnique(&aggregate.linkedFrameworks, builtTarget.linkedFrameworks);
-        AppendUnique(&aggregate.linkerFlags, builtTarget.linkerFlags);
+        /* Keep repeated tokens: linker flags are pairs like -Xlinker <arg>. */
+        aggregate.linkerFlags.insert(aggregate.linkerFlags.end(), builtTarget.linkerFlags.begin(), builtTarget.linkerFlags.end());
         if (targets[key].moduleType == "SwiftTarget") {
             hasSwift = true;
         }

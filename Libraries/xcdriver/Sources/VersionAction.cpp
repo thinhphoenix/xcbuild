@@ -30,7 +30,7 @@ using libutil::Filesystem;
  * xcbuild's own release version, printed after the Xcode-compatible lines.
  * Keep in sync with the git tag and the Scoop manifest when cutting a release.
  */
-static char const kXCBuildVersion[] = "0.5.3";
+static char const kXCBuildVersion[] = "0.5.4";
 
 VersionAction::
 VersionAction()

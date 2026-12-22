@@ -13,7 +13,8 @@
 //!   swiftc/swift                  -> exec Linux swiftc 6.4.x with
 //!                                    -resource-dir derived from -sdk
 //!   codesign                      -> real Mach-O signing (ad-hoc / .p12 CMS)
-//!   actool/ibtool                 -> env-gated placeholders, else loud stub
+//!   actool                       -> real actool from libexec when installed
+//!   ibtool                        -> env-gated placeholder, else loud stub
 
 use std::env;
 use std::io::{Read, Write};
@@ -6799,6 +6800,16 @@ fn ibtool_mode(argv: &[String]) -> ! {
 /// info-plist outputs when requested) so unsigned builds can complete
 /// (app icon/assets will be missing at runtime).
 fn actool_mode(argv: &[String]) -> ! {
+    // Prefer xcbuild's real actool when installed alongside this shim
+    // (<prefix>/bin/shim/toolchain-shim -> <prefix>/libexec/actool).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(prefix) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+            let real = prefix.join("libexec").join("actool");
+            if real.is_file() {
+                exec(&real.to_string_lossy(), argv);
+            }
+        }
+    }
     if !placeholder_enabled("XCBUILD_ACTOOL_PLACEHOLDER") {
         stub("actool");
     }

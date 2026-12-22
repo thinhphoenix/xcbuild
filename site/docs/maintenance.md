@@ -10,13 +10,18 @@ description: "Known limitations of building iOS apps on Linux without a Mac, pin
   and `-showdestinations` (generic destinations only), and
   `ARCHS=arm64` overrides are used for device builds because
   `ld64.lld` mishandles arm64e ObjC relocations in some pod objects.
-- **`actool` / `ibtool` are placeholders.** Real `.car` and `.nib`
-  compilation are proprietary Apple formats and are not implemented.
-  With `XCBUILD_ACTOOL_PLACEHOLDER=1` / `XCBUILD_IBTOOL_PLACEHOLDER=1`
-  the shim emits empty placeholder outputs (loudly warned at build
-  time) so builds complete; storyboard UI and asset catalogs are
-  blank in the resulting apps. Without the env vars the tools fail
-  loudly, never emitting wrong output silently.
+- **`actool` / `ibtool` cover the common subset.** `libexec/actool`
+  compiles `.xcassets` catalogs to `Assets.car` and partial Info.plist /
+  dependency info. `libexec/ibtool` is a clean-room NIBArchive compiler:
+  storyboard scenes and view hierarchies (view controllers, views,
+  labels, image views, buttons, colors, fonts, frames, autoresizing
+  masks), storyboard metadata (`Info.plist`) and `--link` bundle copying.
+  Auto Layout constraints, safe-area layout guides, segues, outlets /
+  actions, table/collection prototypes and advanced IB attributes are
+  not compiled yet (frames are kept; segues and unsupported elements
+  emit warnings). Without the real binaries installed, the shim still
+  has the loud env-gated placeholder fallback
+  (`XCBUILD_ACTOOL_PLACEHOLDER=1` / `XCBUILD_IBTOOL_PLACEHOLDER=1`).
 - **`codesign` signs thin 64-bit Mach-O only.** Fat/universal binaries
   are rejected with an explicit error. Ad-hoc and certificate (`.p12`,
   openssl CMS) signing, entitlements, CodeResources generation, and
@@ -32,9 +37,13 @@ description: "Known limitations of building iOS apps on Linux without a Mac, pin
   Package plugins/macros, executable products and package resource
   bundles are not supported. Flutter's template still disables SPM in
   favor of CocoaPods for the pinned fixture.
-- **Flutter is Debug-only.** Profile/Release AOT snapshots need
-  `gen_snapshot_arm64`, a Mach-O binary that cannot run on Linux.
-  Debug builds (kernel snapshot via the Dart frontend server) work.
+- **Flutter is Debug-only by default.** Profile/Release AOT snapshots
+  need an arm64 `gen_snapshot` that runs on Linux, and the Flutter SDK
+  ships a Mach-O one. When a release includes the Linux-host build
+  (`share/xcbuild/flutter-aot/linux-arm64/`), `scripts/install-flutter-aot.sh`
+  wraps the SDK artifacts so gen_snapshot runs under `qemu-aarch64`;
+  `--restore` undoes it. Debug builds (kernel snapshot via the Dart
+  frontend server) always work.
 - **Hermes bundling needs the Linux hermesc**: pass
   `HERMES_CLI_PATH=<ws>/node_modules/hermes-compiler/hermesc/linux64-bin/hermesc`
   as a build-setting override (RN's script prefers the macOS binary).

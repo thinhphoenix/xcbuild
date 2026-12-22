@@ -5,7 +5,8 @@
 # Usage:
 #   scripts/package-release.sh --stage <dir> [--tarball <file>]
 #                              [--build-dir <dir>] [--shim-bin <file>]
-#                              [--sdk-extract-bin <file>] [--repo <dir>]
+#                              [--sdk-extract-bin <file>] [--ibtool-bin <file>]
+#                              [--repo <dir>]
 #
 # Defaults assume an existing build at ~/src/xcbuild/build and cargo
 # release binaries under the repo's tools/ directories. The staged
@@ -22,6 +23,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD_DIR=$REPO/build
 SHIM_BIN=$REPO/tools/toolchain-shim/target/release/toolchain-shim
 SDK_EXTRACT_BIN=$REPO/tools/sdk-extract/target/release/sdk-extract
+IBTOOL_BIN=$REPO/tools/ibtool/target/release/ibtool
 MACRO_PLUGINS=""
 FLUTTER_AOT=""
 STAGE=""
@@ -34,6 +36,7 @@ while [ $# -gt 0 ]; do
     --build-dir) BUILD_DIR=$2; shift 2 ;;
     --shim-bin) SHIM_BIN=$2; shift 2 ;;
     --sdk-extract-bin) SDK_EXTRACT_BIN=$2; shift 2 ;;
+    --ibtool-bin) IBTOOL_BIN=$2; shift 2 ;;
     --macro-plugins) MACRO_PLUGINS=$2; shift 2 ;;
     --flutter-aot) FLUTTER_AOT=$2; shift 2 ;;
     --repo) REPO=$2; shift 2 ;;
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$STAGE" ] || { echo "--stage <dir> required" >&2; exit 2; }
-for f in "$BUILD_DIR/xcbuild" "$BUILD_DIR/xcrun" "$SHIM_BIN" "$SDK_EXTRACT_BIN"; do
+for f in "$BUILD_DIR/xcbuild" "$BUILD_DIR/xcrun" "$SHIM_BIN" "$SDK_EXTRACT_BIN" "$IBTOOL_BIN"; do
   [ -x "$f" ] || { echo "missing build artifact: $f (build xcbuild + cargo release binaries first)" >&2; exit 1; }
 done
 
@@ -54,6 +57,8 @@ cp "$BUILD_DIR/xcbuild" "$BUILD_DIR/xcrun" "$STAGE/libexec/"
 for b in "$BUILD_DIR"/builtin-* "$BUILD_DIR/dependency-info-tool" "$BUILD_DIR/actool"; do
   [ -e "$b" ] && cp "$b" "$STAGE/libexec/"
 done
+cp "$IBTOOL_BIN" "$STAGE/libexec/ibtool"
+chmod +x "$STAGE/libexec/ibtool"
 # Keep only xcbuild's own libraries (drop gtest).
 for so in "$BUILD_DIR"/lib*.so; do
   case "$(basename "$so")" in

@@ -14,7 +14,7 @@
 //!                                    -resource-dir derived from -sdk
 //!   codesign                      -> real Mach-O signing (ad-hoc / .p12 CMS)
 //!   actool                       -> real actool from libexec when installed
-//!   ibtool                        -> env-gated placeholder, else loud stub
+//!   ibtool                        -> real ibtool from libexec when installed
 
 use std::env;
 use std::io::{Read, Write};
@@ -6702,11 +6702,43 @@ fn verify_bundle_deep(bundle: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// ibtool: real storyboard compilation produces a proprietary .nib,
-/// which is not implemented. With XCBUILD_IBTOOL_PLACEHOLDER=1, emit an
-/// empty placeholder .nib so unsigned compile-check builds can complete
-/// (the resulting app will not render storyboard UI).
+/// ibtool: prefer xcbuild's real ibtool when installed. Otherwise, with
+/// XCBUILD_IBTOOL_PLACEHOLDER=1, emit an empty placeholder .nib so
+/// unsigned compile-check builds can complete (the resulting app will not
+/// render storyboard UI).
+fn find_real_ibtool() -> Option<std::path::PathBuf> {
+    if let Ok(p) = env::var("XCBUILD_IBTOOL") {
+        let path = std::path::PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        // Installed layout: <prefix>/bin/shim/toolchain-shim ->
+        // <prefix>/libexec/ibtool.
+        if let Some(prefix) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+            let real = prefix.join("libexec").join("ibtool");
+            if real.is_file() {
+                return Some(real);
+            }
+        }
+        // Source build layout (devdir symlinks point into the repo).
+        for ancestor in exe.ancestors().skip(1) {
+            for rel in ["tools/ibtool/target/release/ibtool", "build/ibtool"] {
+                let candidate = ancestor.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn ibtool_mode(argv: &[String]) -> ! {
+    if let Some(real) = find_real_ibtool() {
+        exec(&real.to_string_lossy(), argv);
+    }
     if !placeholder_enabled("XCBUILD_IBTOOL_PLACEHOLDER") {
         stub("ibtool");
     }

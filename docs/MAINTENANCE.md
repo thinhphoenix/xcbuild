@@ -7,13 +7,18 @@
   and `-showdestinations` (generic destinations only), and
   `ARCHS=arm64` overrides are used for device builds because
   `ld64.lld` mishandles arm64e ObjC relocations in some pod objects.
-- **`actool` / `ibtool` are placeholders.** Real `.car` and `.nib`
-  compilation are proprietary Apple formats and are not implemented.
-  With `XCBUILD_ACTOOL_PLACEHOLDER=1` / `XCBUILD_IBTOOL_PLACEHOLDER=1`
-  the shim emits empty placeholder outputs (loudly warned at build
-  time) so builds complete; storyboard UI and asset catalogs are
-  blank in the resulting apps. Without the env vars the tools fail
-  loudly, never emitting wrong output silently.
+- **`actool` / `ibtool` cover the common subset.** `libexec/actool`
+  compiles `.xcassets` catalogs to `Assets.car` and partial Info.plist /
+  dependency info. `libexec/ibtool` is a clean-room NIBArchive compiler:
+  storyboard scenes and view hierarchies (view controllers, views,
+  labels, image views, buttons, colors, fonts, frames, autoresizing
+  masks), storyboard metadata (`Info.plist`) and `--link` bundle copying.
+  Auto Layout constraints, safe-area layout guides, segues, outlets /
+  actions, table/collection prototypes and advanced IB attributes are
+  not compiled yet (frames are kept; segues and unsupported elements
+  emit warnings). Without the real binaries installed, the shim still
+  has the loud env-gated placeholder fallback
+  (`XCBUILD_ACTOOL_PLACEHOLDER=1` / `XCBUILD_IBTOOL_PLACEHOLDER=1`).
 - **`codesign` signs thin 64-bit Mach-O only.** Fat/universal binaries
   are rejected with an explicit error. Ad-hoc and certificate (`.p12`,
   openssl CMS) signing, entitlements, CodeResources generation, and

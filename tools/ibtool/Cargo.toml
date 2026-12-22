@@ -1,0 +1,17 @@
+[package]
+name = "ibtool"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room Interface Builder compiler (storyboard/xib to NIBArchive) for xcbuild on Linux"
+license = "BSD-3-Clause"
+
+[[bin]]
+name = "ibtool"
+path = "src/main.rs"
+
+[dependencies]
+plist = "1"
+roxmltree = "0.20"
+
+[profile.release]
+opt-level = 2

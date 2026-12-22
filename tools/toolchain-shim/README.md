@@ -16,7 +16,8 @@ Dispatch is by `argv[0]`, busybox-style.
 | `shasum` | SHA-1/224/256/384/512 hashes (`-a <alg>`, files or stdin), matching the Perl `shasum` output build scripts parse (`shasum -a 256`). |
 | `swiftc`, `swift` | Execs Linux Swift with `-resource-dir` derived from `-sdk`, adds the SDK's `<swift/bridging>` include, normalizes `-swift-version`, maps Mach-O macro plugins to Linux builds, retries with selective `*-Swift.h` emptying / C++ interop, synthesizes missing module maps, and shadows headers whose ObjC types are only forward-declared (Linux swiftc drops the affected ObjC methods, macOS maps them to `AnyObject`). |
 | `codesign` | Real Mach-O signing: ad-hoc or `.p12` CMS, entitlements slot, `-r`/`--deep`/`-v` subsets. Thin binaries only. |
-| `actool`, `ibtool` | Environment-gated placeholders (`XCBUILD_ACTOOL_PLACEHOLDER`/`XCBUILD_IBTOOL_PLACEHOLDER`); otherwise loud stubs, since `.car`/`.nib` are proprietary formats. |
+| `actool` | Forwards to the real asset catalog compiler (`libexec/actool`) when installed; env-gated placeholder fallback (`XCBUILD_ACTOOL_PLACEHOLDER=1`), else loud stub. |
+| `ibtool` | Forwards to the real NIBArchive storyboard/XIB compiler (`libexec/ibtool`, source: `tools/ibtool`) when installed; env-gated placeholder fallback (`XCBUILD_IBTOOL_PLACEHOLDER=1`), else loud stub. |
 
 ## Build & assemble a shim DEVELOPER_DIR
 

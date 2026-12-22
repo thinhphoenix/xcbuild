@@ -207,8 +207,10 @@ builds, `archive`, signed `.ipa` export with entitlements/CMS signatures.
 Limitations (details in [`docs/MAINTENANCE.md`](https://github.com/thinhphoenix/xcbuild/blob/master/docs/MAINTENANCE.md)):
 
 - No iOS Simulator (requires macOS); no device debugging.
-- `actool`/`ibtool` are env-gated placeholders — storyboards and asset
-  catalogs are blank until real implementations exist.
+- `actool` and `ibtool` ship as real Linux tools (`libexec/actool`,
+  `libexec/ibtool`): asset catalogs compile to `Assets.car`, and a
+  practical storyboard/XIB subset compiles to NIBArchive (`ibtool`
+  constraints/segues are still partial — see `docs/MAINTENANCE.md`).
 - Swift Package Manager unsupported; `codesign` handles thin Mach-O only.
 - Flutter is Debug-only (AOT `gen_snapshot` is a Mach-O binary).
 

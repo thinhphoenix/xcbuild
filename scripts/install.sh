@@ -80,6 +80,8 @@ install_from_source() {
     > "$TMP/cargo-shim.log" 2>&1 || { tail -n 20 "$TMP/cargo-shim.log"; die "toolchain-shim build failed"; }
   cargo build --release --manifest-path "$src/tools/sdk-extract/Cargo.toml" \
     > "$TMP/cargo-extract.log" 2>&1 || { tail -n 20 "$TMP/cargo-extract.log"; die "sdk-extract build failed"; }
+  cargo build --release --manifest-path "$src/tools/ibtool/Cargo.toml" \
+    > "$TMP/cargo-ibtool.log" 2>&1 || { tail -n 20 "$TMP/cargo-ibtool.log"; die "ibtool build failed"; }
   preserve_macro_plugins
   rm -rf "$PREFIX"
   bash "$src/scripts/package-release.sh" \
@@ -87,6 +89,7 @@ install_from_source() {
     --build-dir "$src/build" \
     --shim-bin "$src/tools/toolchain-shim/target/release/toolchain-shim" \
     --sdk-extract-bin "$src/tools/sdk-extract/target/release/sdk-extract" \
+    --ibtool-bin "$src/tools/ibtool/target/release/ibtool" \
     --stage "$PREFIX"
   restore_macro_plugins
   log "built and installed to $PREFIX"

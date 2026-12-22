@@ -57,6 +57,14 @@ Resolve(Filesystem const *filesystem, pbxspec::Manager::shared_ptr const &specMa
     }
 
     std::vector<pbxspec::PBX::FileType::shared_ptr> const &sortedFileTypes = *result;
+    /*
+     * Match extensions case-sensitively first: on a case-sensitive filesystem
+     * ".c" is C and ".C" is C++ (the C++ file type lists "C"). Only when
+     * nothing matches exactly, retry ignoring case for the platforms where
+     * ".S" is spelled ".s" in the specs.
+     */
+    for (int pass = 0; pass < 2; pass++) {
+    bool caseInsensitive = (pass == 1);
     for (pbxspec::PBX::FileType::shared_ptr const &fileType : sortedFileTypes) {
         if (isReadable && fileType->isFolder() != isFolder) {
             continue;
@@ -70,7 +78,8 @@ Resolve(Filesystem const *filesystem, pbxspec::Manager::shared_ptr const &specMa
 
             for (std::string const &extension : *fileType->extensions()) {
                 // TODO(grp): Is this correct? Needed for handling ".S" as ".s", but might be over-broad.
-                if (libutil::strcasecmp(extension.c_str(), fileExtension.c_str()) == 0) {
+                int compared = caseInsensitive ? libutil::strcasecmp(extension.c_str(), fileExtension.c_str()) : extension.compare(fileExtension);
+                if (compared == 0) {
                     matched = true;
                 }
             }
@@ -169,6 +178,7 @@ Resolve(Filesystem const *filesystem, pbxspec::Manager::shared_ptr const &specMa
          * Matched all checks.
          */
         return fileType;
+    }
     }
 
     pbxspec::PBX::FileType::shared_ptr fileType = (isFolder ? specManager->fileType("folder", domains) : specManager->fileType("file", domains));

@@ -646,7 +646,15 @@ resolve(
          * object explicitly so it lands in the intermediates directory
          * instead of the working directory.
          */
-        std::string object = outputDirectory + "/" + moduleName + ".o";
+        /*
+         * Name the object after the module with a suffix, not the bare
+         * module name: <Module>.o collides with the per-file object of a
+         * source file with the same base name (e.g. EXDevLauncher.m next to
+         * the EXDevLauncher Swift module), and two commands writing one path
+         * break the build graph. The depfile is always <Module>.d - the
+         * Swift driver names it after the module, not the -o path.
+         */
+        std::string object = outputDirectory + "/" + moduleName + "-swift.o";
         std::string dependencies = outputDirectory + "/" + moduleName + ".d";
 
         for (Tool::Input const &input : inputs) {

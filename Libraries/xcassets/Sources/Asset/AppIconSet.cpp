@@ -29,6 +29,8 @@ parse(plist::Dictionary const *dict)
     auto B  = unpack.cast <plist::String> ("subtype");
     auto U  = unpack.cast <plist::Boolean> ("unassigned");
     auto MS = unpack.cast <plist::String> ("matching-style");
+    unpack.cast <plist::String> ("platform");
+    auto AP = unpack.cast <plist::Array> ("appearances");
 
     if (!unpack.complete(true)) {
         fprintf(stderr, "%s", unpack.errorText().c_str());
@@ -48,6 +50,9 @@ parse(plist::Dictionary const *dict)
 
     if (S != nullptr) {
         _scale = Slot::Scale::Parse(S->value());
+    } else if (Z != nullptr) {
+        /* Xcode 14+ single-size icons (e.g. 1024x1024) omit the scale key. */
+        _scale = Slot::Scale::Parse("1x");
     }
 
     if (R != nullptr) {
@@ -64,6 +69,16 @@ parse(plist::Dictionary const *dict)
 
     if (MS != nullptr) {
         _matchingStyle = MatchingStyles::Parse(MS->value());
+    }
+
+    if (AP != nullptr) {
+        for (size_t n = 0; n < AP->count(); ++n) {
+            if (auto dict = AP->value<plist::Dictionary>(n)) {
+                if (auto value = dict->value<plist::String>("value")) {
+                    _appearance = value->value();
+                }
+            }
+        }
     }
 
     return true;

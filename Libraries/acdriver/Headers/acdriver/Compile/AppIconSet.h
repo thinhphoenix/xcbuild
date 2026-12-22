@@ -14,6 +14,8 @@
 
 #include <memory>
 
+namespace libutil { class Filesystem; }
+
 namespace acdriver {
 
 class Result;
@@ -30,6 +32,7 @@ private:
 public:
     static bool Compile(
         xcassets::Asset::AppIconSet const *appIconSet,
+        libutil::Filesystem *filesystem,
         Output *compileOutput,
         Result *result);
 };

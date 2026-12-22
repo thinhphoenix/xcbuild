@@ -95,7 +95,7 @@ Compile(
         case xcassets::Asset::AssetType::AppIconSet: {
             auto appIconSet = static_cast<xcassets::Asset::AppIconSet const *>(asset);
             if (appIconSet->name().name() == compileOutput->appIcon()) {
-                Compile::AppIconSet::Compile(appIconSet, compileOutput, result);
+                Compile::AppIconSet::Compile(appIconSet, filesystem, compileOutput, result);
             }
             break;
         }

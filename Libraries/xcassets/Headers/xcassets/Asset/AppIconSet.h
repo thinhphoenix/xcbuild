@@ -32,6 +32,7 @@ public:
         ext::optional<std::string>         _fileName;
         ext::optional<bool>                _unassigned;
         ext::optional<MatchingStyle>       _matchingStyle;
+        ext::optional<std::string>         _appearance;
 
     private:
         ext::optional<Slot::Idiom>         _idiom;
@@ -49,6 +50,14 @@ public:
         { return _unassigned; }
         ext::optional<MatchingStyle> const &matchingStyle() const
         { return _matchingStyle; }
+        /*
+         * Appearance variant (e.g. "dark" or "tinted" on iOS 18+); empty
+         * means the default "any" appearance.
+         */
+        std::string appearance() const
+        { return _appearance.value_or(std::string()); }
+        bool isDefaultAppearance() const
+        { return !_appearance || _appearance->empty(); }
 
     public:
         ext::optional<Slot::Idiom> const &idiom() const

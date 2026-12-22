@@ -53,6 +53,7 @@ private:
 private:
     ext::optional<car::Writer>         _car;
     std::vector<std::pair<std::string, std::string>> _copies;
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> _generated;
     std::unique_ptr<plist::Dictionary> _additionalInfo;
 
 private:
@@ -116,6 +117,14 @@ public:
     { return _copies; }
     std::vector<std::pair<std::string, std::string>> &copies()
     { return _copies; }
+
+    /*
+     * Files generated directly in memory to write into the output.
+     */
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> const &generated() const
+    { return _generated; }
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> &generated()
+    { return _generated; }
 
     /*
      * Additional Info.plist entries to include.

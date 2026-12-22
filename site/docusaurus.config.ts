@@ -81,7 +81,7 @@ const config: Config = {
   ],
 
   themeConfig: {
-    image: 'img/xcbuild-icon.png',
+    image: 'img/xcbuild-social.png',
     colorMode: {
       respectPrefersColorScheme: true,
     },

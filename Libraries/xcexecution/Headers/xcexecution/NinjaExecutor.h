@@ -73,6 +73,7 @@ private:
         std::string const &dependencyInfoToolPath,
         std::string const &temporaryDirectory,
         std::string const &after,
+        std::unordered_set<std::string> const *dependencyInfoExclusions,
         std::unordered_set<std::string> *claimedOutputs,
         size_t *duplicateInvocations,
         std::vector<std::string> *writtenOutputs);

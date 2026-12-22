@@ -21,6 +21,8 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <algorithm>
+#include <unordered_set>
 
 using libutil::Escape;
 using libutil::DefaultFilesystem;
@@ -34,6 +36,7 @@ private:
 
 private:
     std::vector<std::pair<dependency::DependencyInfoFormat, std::string>> _inputs;
+    std::vector<std::string> _excludes;
     ext::optional<std::string> _output;
     ext::optional<std::string> _name;
 
@@ -50,6 +53,8 @@ public:
 public:
     std::vector<std::pair<dependency::DependencyInfoFormat, std::string>> const &inputs() const
     { return _inputs; }
+    std::vector<std::string> const &excludes() const
+    { return _excludes; }
     ext::optional<std::string> const &output() const
     { return _output; }
     ext::optional<std::string> const &name() const
@@ -84,6 +89,13 @@ parseArgument(std::vector<std::string> const &args, std::vector<std::string>::co
         return libutil::Options::Next<std::string>(&_output, args, it);
     } else if (arg == "-n" || arg == "--name") {
         return libutil::Options::Next<std::string>(&_name, args, it);
+    } else if (arg == "--exclude") {
+        ext::optional<std::string> exclude;
+        std::pair<bool, std::string> result = libutil::Options::Next<std::string>(&exclude, args, it);
+        if (result.first && exclude) {
+            _excludes.push_back(*exclude);
+        }
+        return result;
     } else if (!arg.empty() && arg[0] != '-') {
         std::string::size_type offset = arg.find(':');
         if (offset != std::string::npos && offset != 0 && offset != arg.size() - 1) {
@@ -125,6 +137,7 @@ Help(std::string const &error = std::string())
     fprintf(stderr, "Conversion Options:\n");
     fprintf(stderr, INDENT "-o, --output\n");
     fprintf(stderr, INDENT "-n, --name\n");
+    fprintf(stderr, INDENT "--exclude <path>\n");
     fprintf(stderr, "\n");
 
     fprintf(stderr, "Inputs:\n");
@@ -215,6 +228,28 @@ SerializeMakefileDependencyInfo(std::string const &currentDirectory, std::string
     return makefileInfo.serialize();
 }
 
+/*
+ * Ninja canonicalizes paths (collapsed separators, no trailing slash). The
+ * exclude entries come from Ninja and the inputs from compiler depfiles, so
+ * compare both in the same canonical form.
+ */
+static std::string
+CanonicalDependencyPath(std::string path)
+{
+    std::string result;
+    result.reserve(path.size());
+    for (char c : path) {
+        if (c == '/' && !result.empty() && result.back() == '/') {
+            continue;
+        }
+        result.push_back(c);
+    }
+    while (!result.empty() && result.back() == '/') {
+        result.pop_back();
+    }
+    return result;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -259,6 +294,22 @@ main(int argc, char **argv)
         for (dependency::DependencyInfo const &dependencyInfo : info) {
             inputs.insert(inputs.end(), dependencyInfo.inputs().begin(), dependencyInfo.inputs().end());
         }
+    }
+
+    /*
+     * Drop excluded entries. Callers exclude outputs of edges that depend on
+     * this one: feeding those paths back as implicit inputs would create a
+     * Ninja dependency cycle (e.g. a copy of a compiler-generated header).
+     */
+    if (!options.excludes().empty()) {
+        std::unordered_set<std::string> excludes;
+        for (std::string const &exclude : options.excludes()) {
+            excludes.insert(CanonicalDependencyPath(exclude));
+        }
+
+        inputs.erase(std::remove_if(inputs.begin(), inputs.end(), [&excludes](std::string const &input) {
+            return excludes.count(CanonicalDependencyPath(input)) != 0;
+        }), inputs.end());
     }
 
     /*

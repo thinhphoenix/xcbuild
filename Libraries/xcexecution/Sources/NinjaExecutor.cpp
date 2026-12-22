@@ -240,6 +240,66 @@ NinjaCanonicalOutput(std::string output)
     return collapsed;
 }
 
+/*
+ * A compiler depfile can name a file that another invocation in the same
+ * target produces. When that producer (transitively) depends on the compiler,
+ * feeding the entry back into the graph creates a Ninja dependency cycle -
+ * for example the Swift compatibility header: the Swift compile writes
+ * Objects-normal/<Module>-Swift.h, a copy places it in DerivedSources, and
+ * the Swift compile's depfile lists the DerivedSources copy it imported.
+ * Returns, per invocation, the outputs to drop from its depfile: the outputs
+ * of invocations that depend on it.
+ */
+static std::vector<std::unordered_set<std::string>>
+NinjaDependencyInfoExclusions(std::vector<pbxbuild::Tool::Invocation> const &invocations)
+{
+    size_t count = invocations.size();
+
+    /* Which invocation produces each output path. */
+    std::unordered_map<std::string, size_t> producers;
+    for (size_t index = 0; index < count; index++) {
+        for (std::string const &output : NinjaInvocationOutputs(invocations[index])) {
+            producers.emplace(NinjaCanonicalOutput(output), index);
+        }
+    }
+
+    /* Transitive dependencies of each invocation over the explicit graph. */
+    std::vector<std::unordered_set<size_t>> dependencies(count);
+    for (size_t index = 0; index < count; index++) {
+        std::unordered_set<size_t> &seen = dependencies[index];
+        std::vector<size_t> pending;
+        for (std::string const &input : invocations[index].inputs()) {
+            auto it = producers.find(NinjaCanonicalOutput(input));
+            if (it != producers.end() && seen.insert(it->second).second) {
+                pending.push_back(it->second);
+            }
+        }
+        while (!pending.empty()) {
+            size_t dependency = pending.back();
+            pending.pop_back();
+            for (std::string const &input : invocations[dependency].inputs()) {
+                auto it = producers.find(NinjaCanonicalOutput(input));
+                if (it != producers.end() && seen.insert(it->second).second) {
+                    pending.push_back(it->second);
+                }
+            }
+        }
+    }
+
+    std::vector<std::unordered_set<std::string>> exclusions(count);
+    for (size_t dependent = 0; dependent < count; dependent++) {
+        for (size_t dependency : dependencies[dependent]) {
+            if (dependency == dependent) {
+                continue;
+            }
+            for (std::string const &output : NinjaInvocationOutputs(invocations[dependent])) {
+                exclusions[dependency].insert(output);
+            }
+        }
+    }
+    return exclusions;
+}
+
 static void
 WriteNinjaRegenerate(
     ninja::Writer *writer,
@@ -825,7 +885,9 @@ buildTargetInvocations(
      * private phony output) so the phase ordering rules depend on them.
      */
     std::map<int, std::unordered_set<std::string>, std::less<uint32_t>> priorityToOutputs;
-    for (pbxbuild::Tool::Invocation const &invocation : invocations) {
+    std::vector<std::unordered_set<std::string>> dependencyInfoExclusions = NinjaDependencyInfoExclusions(invocations);
+    for (size_t invocationIndex = 0; invocationIndex < invocations.size(); invocationIndex++) {
+        pbxbuild::Tool::Invocation const &invocation = invocations[invocationIndex];
         // TODO(grp): This should perhaps be a separate flag for a 'phony' invocation.
         if (!invocation.executable()) {
             continue;
@@ -841,7 +903,7 @@ buildTargetInvocations(
 
         /* Write invocations to run after auxiliary files. */
         std::vector<std::string> writtenOutputs;
-        if (!buildInvocation(&writer, invocation, *executablePath, dependencyInfoToolPath, temporaryDirectory, TargetPhaseNinjaBegin(target, invocation.priority()), &_claimedOutputs, &_duplicateInvocations, &writtenOutputs)) {
+        if (!buildInvocation(&writer, invocation, *executablePath, dependencyInfoToolPath, temporaryDirectory, TargetPhaseNinjaBegin(target, invocation.priority()), &dependencyInfoExclusions[invocationIndex], &_claimedOutputs, &_duplicateInvocations, &writtenOutputs)) {
             return false;
         }
         priorityToOutputs[invocation.priority()].insert(writtenOutputs.begin(), writtenOutputs.end());
@@ -961,6 +1023,7 @@ buildInvocation(
     std::string const &dependencyInfoToolPath,
     std::string const &temporaryDirectory,
     std::string const &after,
+    std::unordered_set<std::string> const *dependencyInfoExclusions,
     std::unordered_set<std::string> *claimedOutputs,
     size_t *duplicateInvocations,
     std::vector<std::string> *writtenOutputs)
@@ -1020,6 +1083,12 @@ buildInvocation(
             }
 
             dependencyInfoArguments.push_back(formatName + ":" + dependencyInfo.path());
+        }
+
+        /* Drop entries that would create a dependency cycle (see NinjaDependencyInfoExclusions). */
+        for (std::string const &excluded : *dependencyInfoExclusions) {
+            dependencyInfoArguments.push_back("--exclude");
+            dependencyInfoArguments.push_back(excluded);
         }
 
         /* Create the command for converting the dependency info. */

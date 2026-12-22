@@ -1,11 +1,11 @@
 {
-    "version": "0.5.2",
+    "version": "0.5.3",
     "description": "xcbuild for Linux/WSL — build iOS projects (ObjC, Swift, Capacitor, React Native, Flutter) to unsigned .app and signed .ipa on Linux. This package is a Windows launcher: it forwards to the Linux install in WSL (Arch).",
     "homepage": "https://github.com/thinhphoenix/xcbuild",
     "license": "BSD-3-Clause",
-    "url": "https://github.com/thinhphoenix/xcbuild/archive/refs/tags/v0.5.2.zip",
-    "hash": "63d86a8056b84d9e8cab3d67a1195be83bd6d0d812bf8d36899d4bf8d6559b7d",
-    "extract_dir": "xcbuild-0.5.2",
+    "url": "https://github.com/thinhphoenix/xcbuild/archive/refs/tags/v0.5.3.zip",
+    "hash": "5ab555524fd4e59123d80a40d0974b07a750fb0292cf98e274349d4af598a53c",
+    "extract_dir": "xcbuild-0.5.3",
     "bin": [
         [
             "scoop\\xcbuild.cmd",

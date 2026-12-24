@@ -144,3 +144,4 @@ User-facing skills live in `skills/` (`xcbuild-install`, `xcbuild-ios-build`,
 - Markdown files are always CAPITALIZED (TODO.md, PHASE-1-SPIKE.md).
 - Plans live in `C:\Users\ThinhPhoenix\Documents\obsidian\Kho của tôi\Projects\xcbuild\` (outside this repo).
 - When working from TODO.md or a PHASE file: after each finished task or phase, tick the checkbox and recalculate the progress bars (phase + overall) before moving on. Never leave a stale percentage.
+- Reusable knowledge, pitfalls, release steps and tool quirks discovered while working go into `KNOWLEDGE.md` in the same Obsidian folder (update existing sections or add new ones); keep it concise and actionable for future sessions.

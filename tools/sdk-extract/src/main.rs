@@ -499,7 +499,10 @@ fn remember_devdir(devdir: &Path) -> Result<PathBuf, String> {
             .join(devdir)
     };
     let target = fs::canonicalize(&target).unwrap_or(target);
-    if fs::symlink_metadata(&link).is_ok() {
+    if let Ok(metadata) = fs::symlink_metadata(&link) {
+        if metadata.file_type().is_dir() {
+            return Err(format!("{} is a directory; expected a file or symlink", link.display()));
+        }
         fs::remove_file(&link).map_err(|e| format!("remove {}: {e}", link.display()))?;
     }
     std::os::unix::fs::symlink(&target, &link)

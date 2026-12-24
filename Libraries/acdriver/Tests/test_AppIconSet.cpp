@@ -111,7 +111,6 @@ TEST(AppIconSet, Compile)
         xcassets::Asset::AppIconSet::Extension());
     auto appIconSet = libutil::static_unique_pointer_cast<xcassets::Asset::AppIconSet>(std::move(asset));
     ASSERT_NE(appIconSet, nullptr);
-
     /* Compile asset. */
     Result result;
     Output output = Output(filesystem.path("output"), Output::Format::Compiled, std::string("AppIcon"), ext::nullopt);
@@ -201,6 +200,13 @@ TEST(AppIconSet, CompileSingleSizeModern)
         xcassets::Asset::AppIconSet::Extension());
     auto appIconSet = libutil::static_unique_pointer_cast<xcassets::Asset::AppIconSet>(std::move(asset));
     ASSERT_NE(appIconSet, nullptr);
+    ASSERT_TRUE(appIconSet->images());
+    ASSERT_EQ(appIconSet->images()->size(), 3u);
+    EXPECT_TRUE((*appIconSet->images())[0].isDefaultAppearance());
+    ASSERT_TRUE((*appIconSet->images())[1].appearance());
+    EXPECT_EQ(*(*appIconSet->images())[1].appearance(), xcassets::Asset::AppIconSet::Image::Appearance::Dark);
+    ASSERT_TRUE((*appIconSet->images())[2].appearance());
+    EXPECT_EQ(*(*appIconSet->images())[2].appearance(), xcassets::Asset::AppIconSet::Image::Appearance::Tinted);
 
     Result result;
     Output output = Output(filesystem.path("output"), Output::Format::Compiled, std::string("AppIcon"), ext::nullopt);

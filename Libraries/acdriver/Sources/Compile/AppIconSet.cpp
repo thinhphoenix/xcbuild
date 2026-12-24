@@ -19,6 +19,10 @@
 #include <plist/String.h>
 #include <libutil/Filesystem.h>
 #include <libutil/FSUtil.h>
+#include <car/Facet.h>
+#include <car/Rendition.h>
+#include <car/Writer.h>
+#include <car/car_format.h>
 
 #include <algorithm>
 #include <cmath>
@@ -147,6 +151,54 @@ ResizePNG(
     return true;
 }
 
+static bool
+CompileCARIcon(
+    xcassets::Asset::AppIconSet const *set,
+    xcassets::Asset::AppIconSet::Image const &image,
+    Filesystem *filesystem,
+    Output *output,
+    uint16_t facetIdentifier,
+    std::string *error)
+{
+    if (!output->car() || !image.fileName()) return true;
+    std::vector<uint8_t> contents;
+    std::string source = set->path() + "/" + *image.fileName();
+    if (!filesystem->read(&contents, source)) { *error = "unable to read PNG file"; return false; }
+    auto png = graphics::Format::PNG::Read(contents);
+    if (!png.first) { *error = png.second; return false; }
+    graphics::Image const &input = *png.first;
+    if (input.format().color() != PixelFormat::Color::RGB) {
+        *error = "app icon CAR rendition requires RGB or RGBA PNG";
+        return false;
+    }
+    std::vector<uint8_t> pixels = PixelFormat::Convert(
+        input.data(), input.format(), PixelFormat(
+            PixelFormat::Color::RGB, PixelFormat::Order::Reversed,
+            PixelFormat::Alpha::PremultipliedFirst));
+    uint16_t appearance = car_attribute_identifier_appearance_value_any;
+    if (image.appearance()) {
+        if (*image.appearance() == xcassets::Asset::AppIconSet::Image::Appearance::Dark)
+            appearance = car_attribute_identifier_appearance_value_dark;
+        else if (*image.appearance() == xcassets::Asset::AppIconSet::Image::Appearance::Tinted)
+            appearance = car_attribute_identifier_appearance_value_tinted;
+    }
+    car::AttributeList attributes({
+        { car_attribute_identifier_identifier, facetIdentifier },
+        { car_attribute_identifier_idiom, car_attribute_identifier_idiom_value_universal },
+        { car_attribute_identifier_scale, 1 },
+        { car_attribute_identifier_appearance, appearance },
+    });
+    auto data = ext::optional<car::Rendition::Data>(car::Rendition::Data(
+        std::move(pixels), car::Rendition::Data::Format::PremultipliedBGRA8));
+    car::Rendition rendition = car::Rendition::Create(attributes, std::move(data));
+    rendition.width() = input.width();
+    rendition.height() = input.height();
+    rendition.scale() = 1;
+    rendition.fileName() = *image.fileName();
+    output->car()->addRendition(std::move(rendition));
+    return true;
+}
+
 bool AppIconSet::
 Compile(
     xcassets::Asset::AppIconSet const *appIconSet,
@@ -263,6 +315,31 @@ Compile(
              */
             std::string name = appIconSet->name().name() + sizeSuffix;
             files[idiom].push_back(name);
+        }
+    }
+
+    /* Modern single-size icons also belong in the compiled catalog. The
+     * appearance attribute is part of the rendition key, so variants do not
+     * collide while retaining one named AppIcon facet. */
+    if (singleSizeIcon && compileOutput->car()) {
+        static uint16_t nextFacetIdentifier = 0x4000;
+        uint16_t facetIdentifier = ++nextFacetIdentifier;
+        compileOutput->car()->addFacet(car::Facet::Create(
+            appIconSet->name().name(), car::AttributeList({
+                { car_attribute_identifier_identifier, facetIdentifier },
+            })));
+        if (appIconSet->images()) {
+            for (auto const &image : *appIconSet->images()) {
+                if (!image.fileName() || image.unassigned() || !image.imageSize() ||
+                    image.imageSize()->width() != 1024 || image.imageSize()->height() != 1024)
+                    continue;
+                std::string error;
+                if (!CompileCARIcon(appIconSet, image, filesystem, compileOutput, facetIdentifier, &error)) {
+                    result->normal(Result::Severity::Error, "unable to compile app icon CAR rendition: " + error,
+                                   appIconSet->path());
+                    return false;
+                }
+            }
         }
     }
 

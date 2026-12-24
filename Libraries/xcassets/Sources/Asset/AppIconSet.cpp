@@ -74,8 +74,16 @@ parse(plist::Dictionary const *dict)
     if (AP != nullptr) {
         for (size_t n = 0; n < AP->count(); ++n) {
             if (auto dict = AP->value<plist::Dictionary>(n)) {
-                if (auto value = dict->value<plist::String>("value")) {
-                    _appearance = value->value();
+                auto kind = dict->value<plist::String>("appearance");
+                auto value = dict->value<plist::String>("value");
+                if (kind != nullptr && value != nullptr && kind->value() == "luminosity") {
+                    if (value->value() == "any") _appearance = Appearance::Any;
+                    else if (value->value() == "dark") _appearance = Appearance::Dark;
+                    else if (value->value() == "tinted") _appearance = Appearance::Tinted;
+                    else { _invalidAppearance = true; fprintf(stderr, "warning: unsupported app icon appearance '%s'\n", value->value().c_str()); }
+                } else {
+                    _invalidAppearance = true;
+                    fprintf(stderr, "warning: malformed app icon appearance\n");
                 }
             }
         }

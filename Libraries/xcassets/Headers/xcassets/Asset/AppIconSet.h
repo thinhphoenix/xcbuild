@@ -28,11 +28,14 @@ namespace Asset {
 class AppIconSet : public Asset {
 public:
     class Image {
+    public:
+        enum class Appearance { Any, Dark, Tinted };
     private:
         ext::optional<std::string>         _fileName;
         ext::optional<bool>                _unassigned;
         ext::optional<MatchingStyle>       _matchingStyle;
-        ext::optional<std::string>         _appearance;
+        ext::optional<Appearance>          _appearance;
+        bool                               _invalidAppearance = false;
 
     private:
         ext::optional<Slot::Idiom>         _idiom;
@@ -54,10 +57,10 @@ public:
          * Appearance variant (e.g. "dark" or "tinted" on iOS 18+); empty
          * means the default "any" appearance.
          */
-        std::string appearance() const
-        { return _appearance.value_or(std::string()); }
+        ext::optional<Appearance> const &appearance() const
+        { return _appearance; }
         bool isDefaultAppearance() const
-        { return !_appearance || _appearance->empty(); }
+        { return !_invalidAppearance && (!_appearance || *_appearance == Appearance::Any); }
 
     public:
         ext::optional<Slot::Idiom> const &idiom() const

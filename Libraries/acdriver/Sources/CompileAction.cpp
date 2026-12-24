@@ -88,6 +88,11 @@ WriteOutput(Filesystem *filesystem, Options const &options, Compile::Output cons
      * Write out generated files (e.g. resized icon variants).
      */
     for (std::pair<std::string, std::vector<uint8_t>> const &file : compileOutput.generated()) {
+        if (!filesystem->createDirectory(FSUtil::GetDirectoryName(file.first), true)) {
+            result->normal(Result::Severity::Error, "unable to create output directory: " + FSUtil::GetDirectoryName(file.first));
+            success = false;
+            continue;
+        }
         if (!filesystem->write(file.second, file.first)) {
             result->normal(Result::Severity::Error, "unable to write output: " + file.first);
             success = false;

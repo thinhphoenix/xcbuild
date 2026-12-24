@@ -99,6 +99,7 @@ enum car_attribute_identifier {
     car_attribute_identifier_size = 3,
     car_attribute_identifier_direction = 4,
     car_attribute_identifier_value = 6,
+    car_attribute_identifier_appearance = 7,
     car_attribute_identifier_dimension1 = 8,
     car_attribute_identifier_dimension2 = 9,
     car_attribute_identifier_state = 10,
@@ -119,6 +120,12 @@ enum car_attribute_identifier {
 
     /* Not a real value; used as a marker for the maximum identifier. */
     _car_attribute_identifier_count = 26,
+};
+
+enum car_attribute_identifier_appearance_value {
+    car_attribute_identifier_appearance_value_any = 0,
+    car_attribute_identifier_appearance_value_dark = 1,
+    car_attribute_identifier_appearance_value_tinted = 2,
 };
 
 enum car_attribute_identifier_size_value {

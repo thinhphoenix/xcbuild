@@ -12,8 +12,9 @@ Linux/WSL, aiming for Xcode-compatible behaviour on Linux (a clean-room
 reimplementation of documented behaviour; never use another tool's code
 or binaries).
 
-Work plan and progress live in `TODO.md` + `todos/PHASE-*.md`. Read the
-relevant phase file before starting work on it.
+Work plan and progress live in the local Obsidian vault:
+`C:\Users\ThinhPhoenix\Documents\obsidian\Kho của tôi\Projects\xcbuild\TODO.md`
+and `PHASE-*.md` there. Read the relevant phase file before starting work on it.
 
 ## Locked decisions
 
@@ -27,8 +28,8 @@ relevant phase file before starting work on it.
 - **SDK source**: the user self-downloads a pinned Xcode `.xip` with their
   Apple ID; extraction happens on Linux (never handle Apple credentials,
   never use pre-extracted SDK zips from untrusted sources by default).
-- **"Certain like Xcode"** means the acceptance matrix in
-  `todos/PHASE-9-HARDENING-DOCS.md` passes for pinned sample projects —
+- **"Certain like Xcode"** means the acceptance matrix in the Obsidian
+  `PHASE-9-HARDENING-DOCS.md` passes for pinned sample projects —
   not 100% feature identity with Xcode.
 - Timeline is months-scale; feasibility spikes (Phase 1) run first so
   blockers surface early.
@@ -100,8 +101,9 @@ directories must contain only Linux wrappers, never the originals.
   `-isysroot` / `-sdk`.
 - `swiftc` for Linux does not officially target iOS — Phase 1 spike
   decides feasibility; whole-module fallback is the known workaround.
-- `actool` (`.car`) and `ibtool` (`.nib`) formats are proprietary Apple
-  formats; stub them loudly rather than emitting wrong output.
+- `actool` (`.car`) and `ibtool` (`.nib`) are clean-room Linux
+  implementations shipped as `libexec/actool` / `libexec/ibtool`; keep
+  their unsupported paths failing loudly rather than emitting wrong output.
 - The iOS Simulator requires macOS; simulator run/test is out of scope.
 - Extracted Apple SDKs are under Apple's Xcode license (personal/research
   use only; do not redistribute). Never commit SDKs, `.xip` files,
@@ -109,14 +111,8 @@ directories must contain only Linux wrappers, never the originals.
 
 ## Project skills
 
-Load the relevant skill (by ID) from `.opencode/skills/` before working
-in its area:
-
-- `xcbuild-wsl-build` — building/testing the C++ core in WSL.
-- `ios-sdk-extraction` — `.xip` extraction and `DEVELOPER_DIR` layout.
-- `mach-o-linux-shims` — clang/lld/LLVM/swiftc shim wrappers and spec flags.
-- `codesign-ipa-packaging` — Rust `codesign` and `.ipa` packaging.
-- `framework-project-integration` — Capacitor/RN/Flutter sample verification.
+User-facing skills live in `skills/` (`xcbuild-install`, `xcbuild-ios-build`,
+`xcbuild-troubleshoot`). The repo-local `.opencode/` directory was removed.
 
 ## Documentation site (`site/`)
 
@@ -144,6 +140,7 @@ in its area:
 - Keep tagging GitHub releases as `vX.Y.Z`: the Scoop manifest's
   checkver/autoupdate matches on those tags.
 
-## TODO.md
-- Markdown files are always CAPITALIZED (TODO.md, todos/PHASE-1-SETUP.md).
-- When working from TODO.md (or todos/*.md): after each finished task or phase, tick the checkbox and recalculate the progress bars (phase + overall) before moving on. Never leave a stale percentage.
+## TODO (Obsidian)
+- Markdown files are always CAPITALIZED (TODO.md, PHASE-1-SPIKE.md).
+- Plans live in `C:\Users\ThinhPhoenix\Documents\obsidian\Kho của tôi\Projects\xcbuild\` (outside this repo).
+- When working from TODO.md or a PHASE file: after each finished task or phase, tick the checkbox and recalculate the progress bars (phase + overall) before moving on. Never leave a stale percentage.

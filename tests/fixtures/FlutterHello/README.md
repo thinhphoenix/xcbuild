@@ -22,7 +22,7 @@ Verified bundle: `Runner.app/Runner` Mach-O arm64, embedded
 snapshots, fonts, shaders), SwiftSupport dylibs, processed Info.plist
 with `NSBonjourServices` inserted by the plutil shim.
 
-Known limitations (see todos/PHASE-7-FLUTTER.md):
+Known limitations:
 
 - Debug only: Profile/Release AOT snapshots need `gen_snapshot_arm64`,
   which ships as a Mach-O universal binary and cannot run on Linux.

@@ -49,8 +49,7 @@ description: "Known limitations of building iOS apps on Linux without a Mac, pin
   as a build-setting override (RN's script prefers the macOS binary).
 - Export signing identity resolution is env-driven on Linux
   (`XCBUILD_CODESIGN_P12`, `XCBUILD_CODESIGN_IDENTITY`,
-  `XCBUILD_PROVISIONING_PROFILE`); see `todos/PHASE-8-CODESIGN-IPA.md`.
-  There is no Keychain.
+  `XCBUILD_PROVISIONING_PROFILE`). There is no Keychain.
 - Cosmetic: SDKs may be listed twice by `-showsdks` (duplicate SDK
   alias entries from the extracted tree).
 

@@ -20,7 +20,8 @@ specs through a shim `DEVELOPER_DIR`.
 remaining work is hardening and docs.** The acceptance matrix
 (`scripts/acceptance.sh --clean`) builds every pinned sample — HelloObjC,
 HelloSwift, Capacitor, React Native, Flutter — unsigned, archives, exports a
-signed `.ipa`, and verifies signatures. Current progress: [`TODO.md`](TODO.md).
+signed `.ipa`, and verifies signatures. Current progress is tracked in the
+local Obsidian vault (outside this repo).
 
 ## Installation
 
@@ -203,7 +204,7 @@ Signing material is provided via a `.p12` (`--keychain` or
 `XCBUILD_CODESIGN_P12` + `XCBUILD_CODESIGN_P12_PASSWORD`), identity `-` for
 ad-hoc, or `XCBUILD_CODESIGN_IDENTITY`; provisioning profiles via
 `XCBUILD_PROVISIONING_PROFILE` or ExportOptions. See
-`todos/PHASE-8-CODESIGN-IPA.md`.
+`docs/MAINTENANCE.md`.
 
 ## Supported / limitations
 
@@ -254,7 +255,6 @@ SDK extractor, toolchain shim, `codesign` — are Rust in `tools/`.
 | `skills/` | Agent skills for using xcbuild (install, build iOS apps, troubleshoot) |
 | `docs/` | `WSL-SETUP.md`, `MAINTENANCE.md` |
 | `site/` | Docusaurus documentation site (deployed to GitHub Pages and Cloudflare Pages) |
-| `todos/` | Per-phase plans and progress (Phases 1–9, all complete) |
 
 ## Credits
 

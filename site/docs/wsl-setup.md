@@ -139,5 +139,4 @@ su builder -c 'export DEVELOPER_DIR=/root/spike/devdir-shim; \
 `--clean` wipes each sample's DerivedData first (clean-environment
 regression). Recorded result of the Phase 9 clean run: all five
 samples PASS every stage (unsigned build, archive, signed export,
-signature verify, plus per-sample content checks). See
-`todos/PHASE-9-HARDENING-DOCS.md`.
+signature verify, plus per-sample content checks).

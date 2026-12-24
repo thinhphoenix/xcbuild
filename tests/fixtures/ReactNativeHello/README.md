@@ -15,7 +15,7 @@ xcbuild -workspace ReactNativeHello/ios/ReactNativeHello.xcworkspace \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-Known blockers at time of writing (see todos/PHASE-6-REACT-NATIVE.md):
+Known blockers at time of writing:
 Swift sources (AppDelegate.swift, SceneDelegate.swift, Capacitor-style
 Swift in pods) stop at the `swiftc` shim stub — Phase 4 gate: Swift 6.4
 Linux toolchain does not exist yet for the Xcode 27.3 SDK pin.
